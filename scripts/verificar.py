@@ -104,7 +104,7 @@ cats = api('getCategorias')
 check(len(cats) == ESP['totales']['categoriasActivas'] and all(set(c) == {'nombre', 'tipo'} for c in cats),
       f"getCategorias: {len(cats)} activas, forma {{nombre, tipo}}")
 ult = api('getUltimosGastos', {'n': 3})
-check(len(ult) == 3 and set(ult[0]) == {'fila', 'fecha', 'fechaISO', 'categoria', 'descripcion', 'monto', 'id'} and ult[0]['fecha'][2] == '/',
+check(len(ult) == 3 and set(ult[0]) == {'fila', 'fecha', 'fechaISO', 'categoria', 'descripcion', 'monto', 'id', 'cuentaId', 'cuenta', 'cuota', 'cuotas'} and ult[0]['fecha'][2] == '/',
       f"getUltimosGastos(3): primero = {ult[0]}")
 tot_items = tot_pag = 0
 for abr in MESES:
@@ -138,7 +138,7 @@ dic0 = api('getResumenMes', {'mesAbr': 'Dic'})['gastoReal']
 r = api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': '12345', 'fecha': '2026-12-01', 'descripcion': 'prueba'}})
 check(r['ok'] and r['mensaje'] == 'Gasto guardado ✅' and isinstance(r.get('id'), int), f"registrarGasto -> {r}")
 id_prueba = r['id']
-check({k: v for k, v in api('getUltimosGastos', {'n': 1})[0].items() if k not in ('id', 'fila')} == {'fecha': '01/12/2026', 'fechaISO': '2026-12-01', 'categoria': CAT_VAR, 'descripcion': 'prueba', 'monto': 12345},
+check({k: v for k, v in api('getUltimosGastos', {'n': 1})[0].items() if k not in ('id', 'fila')} == {'fecha': '01/12/2026', 'fechaISO': '2026-12-01', 'categoria': CAT_VAR, 'descripcion': 'prueba', 'monto': 12345, 'cuentaId': None, 'cuenta': None, 'cuota': None, 'cuotas': None},
       'el gasto queda con fecha 01/12/2026 (sin desfase de día)')
 r = api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 345, 'tipo': 'reembolso', 'fecha': '2026-12-01'}})
 check(r['mensaje'] == 'Reembolso registrado ✅' and api('getUltimosGastos', {'n': 1})[0]['monto'] == -345, 'reembolso se guarda negativo')
@@ -324,6 +324,72 @@ check(api('editarComision', {'comisionId': kid, 'destino': 'Prueba Cali', 'fecha
       and next(c for c in api('getComisiones')['comisiones'] if c['id'] == kid)['saldoViaticos'] == 325000, 'editarComision')
 check(api('eliminarComision', {'comisionId': kid})['ok'] and not any(c['id'] == kid for c in api('getComisiones')['comisiones']), 'eliminarComision')
 check(api('restaurarComision', {'comisionId': kid})['ok'] and any(c['id'] == kid for c in api('getComisiones')['comisiones']), 'restaurarComision')
+
+print('\n== Cuentas, tarjetas y cuotas')
+r = api('guardarCuenta', {'nombre': 'Visa Prueba', 'tipo': 'credito', 'cupo': '5.000.000', 'saldoInicial': 200000, 'diaCorte': 25, 'diaPago': 10})
+check(r['ok'], f"crear tarjeta -> {r.get('mensaje')}")
+visa = r['id']
+check(api('guardarCuenta', {'nombre': 'visa prueba', 'tipo': 'debito'})['ok'] is False, 'no deja repetir el nombre de una cuenta')
+check(api('guardarCuenta', {'nombre': 'X', 'tipo': 'credito', 'diaCorte': 40})['ok'] is False, 'día de corte inválido -> rechazado')
+deb = api('guardarCuenta', {'nombre': 'Débito Prueba', 'tipo': 'debito'})['id']
+k = next(x for x in api('getCuentas')['cuentas'] if x['id'] == visa)
+check(k['usado'] == 200000 and k['disponible'] == 4800000 and k['proximoCorte'] and k['proximoPago'], f"cupo inicial: usado {peso(k['usado'])}, disponible {peso(k['disponible'])}")
+r = api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 10000, 'fecha': '2026-12-04', 'descripcion': 'con débito', 'cuentaId': deb}})
+g = next(x for x in api('getGastos', {'mesAbr': 'Dic'})['gastos'] if x['id'] == r['id'])
+check(g['cuentaId'] == deb and g['cuenta'] == 'Débito Prueba', 'gasto guarda con qué se pagó')
+r2 = api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 10000, 'fecha': '2026-12-04', 'cuenta': 'débito prueba'}})
+check(r2['ok'] and next(x for x in api('getGastos', {'mesAbr': 'Dic'})['gastos'] if x['id'] == r2['id'])['cuentaId'] == deb, 'la cuenta también se puede mandar por nombre (Atajo)')
+check(api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 1, 'cuenta': 'No existe'}})['ok'] is False, 'cuenta inexistente -> rechazado')
+api('eliminarGasto', {'id': r2['id']})
+check(api('editarGasto', {'id': r['id'], 'cuentaId': ''})['ok'] and next(x for x in api('getGastos', {'mesAbr': 'Dic'})['gastos'] if x['id'] == r['id'])['cuentaId'] is None,
+      'editar: quitar la cuenta')
+api('eliminarGasto', {'id': r['id']})
+
+dic0 = api('getResumenMes', {'mesAbr': 'Dic'})['gastoReal']; ene0 = api('getResumenMes', {'mesAbr': '2027-01'})['gastoReal']
+check(api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 1200000, 'cuotas': 12, 'cuentaId': deb}})['ok'] is False, 'cuotas con débito -> rechazado')
+check(api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 1200000, 'cuotas': 12}})['ok'] is False, 'cuotas sin tarjeta -> rechazado')
+r = api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 1200000, 'cuotas': 12, 'cuentaId': visa, 'fecha': '2026-12-05', 'descripcion': 'Celular', 'idExterno': 'app-cuotas-1'}})
+r_b = api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 1200000, 'cuotas': 12, 'cuentaId': visa, 'fecha': '2026-12-05', 'descripcion': 'Celular', 'idExterno': 'app-cuotas-1'}})
+check(r['ok'] and r_b.get('duplicado') is True, f"compra a 12 cuotas -> {r.get('mensaje')}; reenviarla no la duplica")
+compra = r['compraId']
+check(api('getResumenMes', {'mesAbr': 'Dic'})['gastoReal'] == dic0 + 100000 and api('getResumenMes', {'mesAbr': '2027-01'})['gastoReal'] == ene0 + 100000,
+      'Te queda: diciembre y enero restan solo 100.000 cada uno')
+g_ene = [x for x in api('getGastos', {'mesAbr': '2027-01'})['gastos'] if x.get('compraId') == compra]
+check(len(g_ene) == 1 and g_ene[0]['cuota'] == 2 and g_ene[0]['cuotas'] == 12 and g_ene[0]['fechaISO'] == '2027-01-05', f"enero tiene la cuota 2/12: {[(x['cuota'], x['fechaISO']) for x in g_ene]}")
+check(not any(x.get('compraId') == compra and x.get('cuota', 0) > 1 for x in api('getDatosIniciales', {'mesAbr': 'Dic'})['ultimosGastos']), 'las cuotas futuras no salen en los últimos gastos')
+k = next(x for x in api('getCuentas')['cuentas'] if x['id'] == visa)
+check(k['usado'] == 1400000 and k['disponible'] == 3600000, f"cupo: usado {peso(k['usado'])} (incluye cuotas futuras)")
+r3 = api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 100000, 'cuotas': 3, 'valorCuota': 40000, 'cuentaId': visa, 'fecha': '2026-12-06'}})
+check(r3['ok'] and api('getResumenMes', {'mesAbr': 'Dic'})['gastoReal'] == dic0 + 140000, 'cuotas con interés: 3 de 40.000')
+check(api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 100000, 'cuotas': 3, 'valorCuota': 30000, 'cuentaId': visa}})['ok'] is False, 'cuota que no cubre el total -> rechazada')
+t = api('getTarjeta', {'id': visa})
+c1 = next(x for x in t['compras'] if x['id'] == compra)
+check(c1['cobradas'] == 1 and c1['falta'] == 1100000 and len(t['compras']) == 2, f"getTarjeta: cobradas {c1['cobradas']}, falta {peso(c1['falta'])}")
+check(api('editarGasto', {'id': r['id'], 'cuentaId': deb})['ok'] is False, 'una cuota no se puede pasar a débito')
+
+p = api('registrarPagoTarjeta', {'cuentaId': visa, 'monto': 500000, 'fecha': '2026-12-10'})
+dic_pago = api('getResumenMes', {'mesAbr': 'Dic'})['gastoReal']
+check(p['ok'] and next(x for x in api('getCuentas')['cuentas'] if x['id'] == visa)['usado'] == 1520000 - 500000 and dic_pago == dic0 + 140000,
+      'pago a la tarjeta libera cupo y no cuenta como gasto')
+check(api('registrarPagoTarjeta', {'cuentaId': deb, 'monto': 1})['ok'] is False, 'pago a una cuenta que no es crédito -> rechazado')
+check(api('eliminarPagoTarjeta', {'id': p['id']})['ok'] and next(x for x in api('getCuentas')['cuentas'] if x['id'] == visa)['usado'] == 1520000, 'eliminar pago')
+check(api('restaurarPagoTarjeta', {'id': p['id']})['ok'] and next(x for x in api('getCuentas')['cuentas'] if x['id'] == visa)['usado'] == 1020000, 'deshacer: restaurar pago')
+
+e = api('eliminarCompraCuotas', {'id': compra, 'todas': False})
+check(e['ok'] and api('getResumenMes', {'mesAbr': 'Dic'})['gastoReal'] == dic0 + 140000 and api('getResumenMes', {'mesAbr': '2027-01'})['gastoReal'] == ene0 + 40000,
+      f"quitar cuotas futuras: diciembre igual, enero sin la cuota -> {e.get('mensaje')}")
+check(api('restaurarCompraCuotas', {'id': compra, 'marca': e['marca']})['ok'] and api('getResumenMes', {'mesAbr': '2027-01'})['gastoReal'] == ene0 + 140000, 'deshacer: vuelven las cuotas')
+e = api('eliminarCompraCuotas', {'id': compra, 'todas': True})
+check(e['ok'] and api('getResumenMes', {'mesAbr': 'Dic'})['gastoReal'] == dic0 + 40000 and not any(x['id'] == compra for x in api('getTarjeta', {'id': visa})['compras']), 'eliminar compra completa')
+check(api('restaurarCompraCuotas', {'id': compra, 'marca': e['marca']})['ok'] and api('getResumenMes', {'mesAbr': 'Dic'})['gastoReal'] == dic0 + 140000, 'deshacer: compra restaurada')
+
+check(api('archivarCuenta', {'id': deb, 'activa': False})['ok'] and api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 1, 'cuentaId': deb}})['ok'] is False,
+      'cuenta archivada no recibe gastos')
+check(api('archivarCuenta', {'id': deb, 'activa': True})['ok'], 'volver a activarla')
+check(api('guardarCuenta', {'id': visa, 'nombre': 'Visa Prueba', 'tipo': 'credito', 'cupo': 6000000, 'saldoInicial': 200000, 'diaCorte': 25, 'diaPago': 10})['ok']
+      and next(x for x in api('getCuentas')['cuentas'] if x['id'] == visa)['disponible'] == 6000000 - 1020000, 'editar cupo')
+check(api('guardarCuenta', {'id': visa, 'nombre': 'Visa Prueba', 'tipo': 'debito'})['ok'] is False, 'no deja volver débito una tarjeta con cuotas')
+check(api('guardarAviso', {'clave': 'aviso_tarjetas', 'valor': False})['ok'] and api('guardarAviso', {'clave': 'aviso_tarjetas', 'valor': True})['ok'], 'switch de avisos de tarjetas')
 
 print(f"\n{len(fallas)} falla(s).")
 sys.exit(1 if fallas else 0)

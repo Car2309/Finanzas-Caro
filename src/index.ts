@@ -2,7 +2,7 @@
 // { key, action, params }) + frontend estático desde ./public.
 
 import { enrutarAccion, ACCIONES_QUE_ESCRIBEN, type Ctx } from './acciones';
-import { avisoManana, avisoNoche, revisarPresupuesto } from './avisos';
+import { avisoManana, avisoNoche, avisoTarjetas, revisarPresupuesto } from './avisos';
 import { fechaValida, hoyISO } from './fechas';
 
 export interface Env {
@@ -80,7 +80,10 @@ export default {
   // Avisos programados (wrangler.toml [triggers]). Las horas del cron van en UTC; Bogotá = UTC-5.
   async scheduled(controller, env, ctx): Promise<void> {
     const c = contexto(env);
-    if (controller.cron === CRON_MANANA) ctx.waitUntil(avisoManana(c));
+    if (controller.cron === CRON_MANANA) {
+      ctx.waitUntil(avisoManana(c));
+      ctx.waitUntil(avisoTarjetas(c).catch(() => {}));
+    }
     else if (controller.cron === CRON_NOCHE) ctx.waitUntil(avisoNoche(c));
   },
 } satisfies ExportedHandler<Env>;

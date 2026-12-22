@@ -3,6 +3,7 @@
 
 import { getFijosEstado, getPresupuestos, getResumenMes, type Ctx } from './acciones';
 import { mesDe } from './fechas';
+import { getCuentas } from './cuentas';
 import { enviarPush, type Suscripcion, type Vapid } from './webpush';
 
 type P = Record<string, unknown>;
@@ -67,7 +68,7 @@ function vapidDe(c: Ctx): Vapid | null {
   return { publica: VAPID_PUBLICA, privada: VAPID_PRIVADA, sujeto: APP_URL || 'https://finanzas-caro.carovigue0309.workers.dev' };
 }
 
-const TIPOS_AVISO = ['aviso_fijos', 'aviso_presupuesto', 'aviso_noche', 'aviso_semanal'] as const;
+const TIPOS_AVISO = ['aviso_fijos', 'aviso_presupuesto', 'aviso_noche', 'aviso_semanal', 'aviso_tarjetas'] as const;
 async function avisosActivos(c: Ctx): Promise<Record<string, boolean>> {
   const { results } = await c.db.prepare("SELECT clave, valor FROM ajustes WHERE clave LIKE 'aviso_%'").all<{ clave: string; valor: string }>();
   const out: Record<string, boolean> = {};
@@ -219,9 +220,35 @@ export async function avisoNoche(c: Ctx): Promise<void> {
   }
   if (!activos.aviso_noche) return;
   const hoyCuenta = await c.db
-    .prepare("SELECT COUNT(*) AS n FROM gastos WHERE fecha = ?1 AND origen <> 'fijo' AND eliminado_en IS NULL")
+    .prepare("SELECT COUNT(*) AS n FROM gastos WHERE fecha = ?1 AND origen <> 'fijo' AND (cuota IS NULL OR cuota = 1) AND eliminado_en IS NULL")
     .bind(c.hoy)
     .first<{ n: number }>();
   if ((hoyCuenta?.n ?? 0) > 0) return;
   await enviarATodos(c, { title: '¿Gastaste algo hoy?', body: 'No has registrado movimientos hoy. Toca para agregarlos.', tag: 'noche', url: './?nuevo=1' });
+}
+
+/** Cron de la mañana (8:00 Bogotá): tarjetas con corte mañana o pago en 3 días / hoy (app de Caro). */
+export async function avisoTarjetas(c: Ctx): Promise<void> {
+  const activos = await avisosActivos(c);
+  if (!activos.aviso_tarjetas) return;
+  const { cuentas } = await getCuentas(c);
+  for (const k of cuentas) {
+    if (!k.activa || k.tipo !== 'credito') continue;
+    if (k.diasParaCorte === 1 && (await primeraVez(c, `tarjeta-corte:${k.id}:${k.proximoCorte}`))) {
+      await enviarATodos(c, {
+        title: `Mañana corta tu ${k.nombre}`,
+        body: `Este mes llevas ${fmt(k.cargosMes)} en ella.` + (k.disponible !== null ? ` Disponible: ${fmt(k.disponible)}.` : ''),
+        tag: `tarjeta-${k.id}`,
+      });
+    }
+    const pago = k.diasParaPago;
+    if (pago === 0 || pago === 3) {
+      if (!(await primeraVez(c, `tarjeta-pago:${k.id}:${k.proximoPago}:${pago}`))) continue;
+      await enviarATodos(c, {
+        title: pago === 0 ? `Hoy pagas tu ${k.nombre}` : `En 3 días pagas tu ${k.nombre} (${k.proximoPagoTxt.slice(0, 5)})`,
+        body: `Cargos de este mes: ${fmt(k.cargosMes)}.` + (k.usado !== null ? ` Deuda total: ${fmt(k.usado)}.` : ''),
+        tag: `tarjeta-${k.id}`,
+      });
+    }
+  }
 }

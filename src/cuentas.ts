@@ -1,0 +1,342 @@
+// Cuentas y tarjetas (app de Caro): con qué se pagó cada gasto, cupo de las tarjetas de crédito,
+// compras a cuotas y pagos a la tarjeta.
+//
+// Una compra a cuotas crea UN GASTO POR CUOTA (origen 'cuota', compra_id y número de cuota):
+// la cuota 1 cuenta el día de la compra y cada una de las siguientes el mismo día de los meses
+// siguientes. Así "Te queda", presupuestos y gráficas restan solo la cuota de cada mes.
+//
+// Cupo usado = saldo inicial + todo lo cargado (incluidas las cuotas futuras, que el banco ya
+// bloquea) + gastos de comisión pagados con la tarjeta − pagos registrados.
+
+import type { Ctx } from './acciones';
+import { fechaValida, formatoFecha, mesDe } from './fechas';
+
+type P = Record<string, unknown>;
+type Ok = { ok: true; mensaje: string; [k: string]: unknown };
+type Fallo = { ok: false; mensaje: string };
+
+const fallo = (mensaje: string): Fallo => ({ ok: false, mensaje });
+const ahoraISO = () => new Date().toISOString().slice(0, 19) + 'Z';
+const pad = (n: number) => String(n).padStart(2, '0');
+
+function monto(v: unknown): number {
+  if (typeof v === 'number') return Math.round(v);
+  const t = String(v ?? '').trim();
+  const d = t.replace(/\D/g, '');
+  if (!d) return NaN;
+  return t.startsWith('-') ? -Number(d) : Number(d);
+}
+function entero(v: unknown): number {
+  const n = typeof v === 'number' ? v : parseInt(String(v ?? ''), 10);
+  return Number.isFinite(n) ? Math.trunc(n) : NaN;
+}
+const texto = (v: unknown, max = 300) => String(v ?? '').trim().slice(0, max);
+const vacio = (v: unknown) => v === undefined || v === null || v === '' || v === 0 || v === '0';
+
+export const TIPOS_CUENTA = ['credito', 'debito', 'efectivo', 'otra'] as const;
+type TipoCuenta = (typeof TIPOS_CUENTA)[number];
+
+/** 'YYYY-MM-DD' + k meses, con el día ajustado al último del mes (31-ene + 1 = 28-feb). */
+export function fechaMasMeses(fecha: string, k: number): string {
+  const [a, m, d] = fecha.split('-').map(Number);
+  const t = a * 12 + (m - 1) + k;
+  const y = Math.floor(t / 12), mm = (t % 12) + 1;
+  const ultimo = new Date(Date.UTC(y, mm, 0)).getUTCDate();
+  return `${y}-${pad(mm)}-${pad(Math.min(d, ultimo))}`;
+}
+
+/** Próxima fecha (hoy incluido) en que cae el día `dia` del mes. */
+function proximaFecha(hoy: string, dia: number): string {
+  const candidata = ajustarDia(hoy.slice(0, 7), dia);
+  return candidata >= hoy ? candidata : ajustarDia(fechaMasMeses(hoy.slice(0, 7) + '-01', 1).slice(0, 7), dia);
+}
+function ajustarDia(mes: string, dia: number): string {
+  const [y, m] = mes.split('-').map(Number);
+  const ultimo = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${mes}-${pad(Math.min(dia, ultimo))}`;
+}
+const diasEntre = (a: string, b: string) => Math.round((Date.parse(b + 'T12:00:00Z') - Date.parse(a + 'T12:00:00Z')) / 864e5);
+
+export interface CuentaElegida { id: number; tipo: TipoCuenta; nombre: string }
+
+/**
+ * Lee el parámetro de cuenta de un gasto: id (cuentaId) o nombre (cuenta, útil para el Atajo).
+ * undefined = no vino; null = sin especificar; Fallo = no existe.
+ */
+export async function leerCuenta(c: Ctx, p: P): Promise<CuentaElegida | null | undefined | Fallo> {
+  const porId = p.cuentaId, porNombre = p.cuenta;
+  if (porId === undefined && porNombre === undefined) return undefined;
+  if (vacio(porId) && vacio(porNombre)) return null;
+  const r = !vacio(porId)
+    ? await c.db.prepare('SELECT id, tipo, nombre FROM cuentas WHERE id = ?1 AND activa = 1').bind(entero(porId)).first<CuentaElegida>()
+    : await c.db.prepare('SELECT id, tipo, nombre FROM cuentas WHERE nombre = ?1 AND activa = 1').bind(texto(porNombre, 60)).first<CuentaElegida>();
+  return r ?? fallo('Esa cuenta o tarjeta ya no existe. Recarga la página.');
+}
+
+/** Valores de las n cuotas: todas iguales al valor dado (con interés) o el total repartido (la última ajusta). */
+export function valoresCuotas(total: number, n: number, valorCuota: number | null): number[] {
+  if (valorCuota) return Array(n).fill(valorCuota);
+  const base = Math.floor(total / n);
+  return Array.from({ length: n }, (_x, i) => (i === n - 1 ? total - base * (n - 1) : base));
+}
+
+/** Crea la compra a cuotas y un gasto por cuota. Devuelve el id del gasto de la cuota 1. */
+export async function crearCompraCuotas(
+  c: Ctx,
+  d: { cuenta: CuentaElegida; fecha: string; catId: number; descripcion: string; total: number; cuotas: number; valorCuota: number | null; idExterno: string | null },
+): Promise<Ok | Fallo> {
+  if (d.cuenta.tipo !== 'credito') return fallo('Las cuotas solo aplican a tarjetas de crédito.');
+  if (d.cuotas < 2 || d.cuotas > 48) return fallo('Las cuotas van de 2 a 48.');
+  if (d.valorCuota !== null && (isNaN(d.valorCuota) || d.valorCuota <= 0)) return fallo('El valor de la cuota no es válido.');
+  if (d.valorCuota !== null && d.valorCuota * d.cuotas < d.total) return fallo('Las cuotas no alcanzan a cubrir la compra.');
+  const valores = valoresCuotas(d.total, d.cuotas, d.valorCuota);
+  const compra = await c.db
+    .prepare(
+      `INSERT INTO compras_cuotas (cuenta_id, fecha, categoria_id, descripcion, monto_total, cuotas, valor_cuota)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id`,
+    )
+    .bind(d.cuenta.id, d.fecha, d.catId, d.descripcion, d.total, d.cuotas, valores[0])
+    .first<{ id: number }>();
+  const compraId = compra!.id;
+  const stmts = valores.map((v, i) =>
+    c.db
+      .prepare(
+        `INSERT INTO gastos (fecha, categoria_id, descripcion, monto, id_externo, origen, cuenta_id, compra_id, cuota)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'cuota', ?6, ?7, ?8) RETURNING id`,
+      )
+      .bind(fechaMasMeses(d.fecha, i), d.catId, d.descripcion, v, i === 0 ? d.idExterno : null, d.cuenta.id, compraId, i + 1),
+  );
+  const res = await c.db.batch(stmts);
+  const primero = (res[0].results[0] as { id: number } | undefined)?.id;
+  return {
+    ok: true,
+    mensaje: `Compra a ${d.cuotas} cuotas de $${valores[0].toLocaleString('es-CO')} ✅`,
+    id: primero, compraId,
+  };
+}
+
+// ------------------------------------------------------------ acciones
+export const ACCIONES_CUENTAS_QUE_ESCRIBEN = [
+  'guardarCuenta', 'archivarCuenta', 'registrarPagoTarjeta', 'eliminarPagoTarjeta', 'restaurarPagoTarjeta',
+  'eliminarCompraCuotas', 'restaurarCompraCuotas',
+];
+
+export function accionCuenta(action: string, p: P, c: Ctx): Promise<unknown> | null {
+  switch (action) {
+    case 'getCuentas': return getCuentas(c);
+    case 'getTarjeta': return getTarjeta(c, p.id);
+    case 'guardarCuenta': return conTry(() => guardarCuenta(c, p));
+    case 'archivarCuenta': return conTry(() => archivarCuenta(c, p.id, p.activa));
+    case 'registrarPagoTarjeta': return conTry(() => registrarPagoTarjeta(c, p));
+    case 'eliminarPagoTarjeta': return conTry(() => papeleraPago(c, p.id, true));
+    case 'restaurarPagoTarjeta': return conTry(() => papeleraPago(c, p.id, false));
+    case 'eliminarCompraCuotas': return conTry(() => eliminarCompraCuotas(c, p.id, p.todas));
+    case 'restaurarCompraCuotas': return conTry(() => restaurarCompraCuotas(c, p.id, p.marca));
+    default: return null;
+  }
+}
+
+async function conTry(fn: () => Promise<Ok | Fallo>): Promise<Ok | Fallo> {
+  try {
+    return await fn();
+  } catch (err) {
+    return { ok: false, mensaje: 'Error: ' + (err instanceof Error ? err.message : String(err)) };
+  }
+}
+
+interface FilaCuenta {
+  id: number; nombre: string; tipo: TipoCuenta; cupo: number | null; dia_corte: number | null; dia_pago: number | null;
+  saldo_inicial: number; activa: number; cargos: number; cargos_com: number; pagos: number; cargos_mes: number;
+}
+
+function sqlCuentas(c: Ctx, donde: string, ...extra: unknown[]) {
+  const mes = mesDe(c.hoy);
+  return c.db
+    .prepare(
+      `SELECT k.*,
+         (SELECT COALESCE(SUM(monto), 0) FROM gastos WHERE cuenta_id = k.id AND eliminado_en IS NULL) AS cargos,
+         (SELECT COALESCE(SUM(g.monto), 0) FROM gastos_comision g JOIN comisiones m ON m.id = g.comision_id
+           WHERE g.cuenta_id = k.id AND g.eliminado_en IS NULL AND m.eliminado_en IS NULL) AS cargos_com,
+         (SELECT COALESCE(SUM(monto), 0) FROM pagos_tarjeta WHERE cuenta_id = k.id AND eliminado_en IS NULL) AS pagos,
+         (SELECT COALESCE(SUM(monto), 0) FROM gastos WHERE cuenta_id = k.id AND eliminado_en IS NULL AND fecha BETWEEN ?1 AND ?2)
+         + (SELECT COALESCE(SUM(g.monto), 0) FROM gastos_comision g JOIN comisiones m ON m.id = g.comision_id
+             WHERE g.cuenta_id = k.id AND g.eliminado_en IS NULL AND m.eliminado_en IS NULL AND g.fecha BETWEEN ?1 AND ?2) AS cargos_mes
+       FROM cuentas k WHERE ${donde} ORDER BY k.activa DESC, k.orden, k.id`,
+    )
+    .bind(`${mes}-01`, `${mes}-31`, ...extra);
+}
+
+function formaCuenta(c: Ctx, k: FilaCuenta) {
+  const credito = k.tipo === 'credito';
+  const usado = credito ? k.saldo_inicial + k.cargos + k.cargos_com - k.pagos : null;
+  const proximoCorte = credito && k.dia_corte ? proximaFecha(c.hoy, k.dia_corte) : null;
+  const proximoPago = credito && k.dia_pago ? proximaFecha(c.hoy, k.dia_pago) : null;
+  return {
+    id: k.id, nombre: k.nombre, tipo: k.tipo, activa: !!k.activa,
+    cupo: k.cupo, diaCorte: k.dia_corte, diaPago: k.dia_pago, saldoInicial: k.saldo_inicial,
+    usado, disponible: credito && k.cupo !== null && usado !== null ? k.cupo - usado : null,
+    cargosMes: k.cargos_mes,
+    proximoCorte, proximoCorteTxt: proximoCorte ? formatoFecha(proximoCorte) : '',
+    diasParaCorte: proximoCorte ? diasEntre(c.hoy, proximoCorte) : null,
+    proximoPago, proximoPagoTxt: proximoPago ? formatoFecha(proximoPago) : '',
+    diasParaPago: proximoPago ? diasEntre(c.hoy, proximoPago) : null,
+  };
+}
+
+export async function getCuentas(c: Ctx) {
+  const r = await sqlCuentas(c, '1 = 1').all<FilaCuenta>();
+  return { cuentas: r.results.map((k) => formaCuenta(c, k)) };
+}
+
+async function getTarjeta(c: Ctx, idIn: unknown) {
+  const id = entero(idIn);
+  const k = await sqlCuentas(c, 'k.id = ?3', id).first<FilaCuenta>();
+  if (!k) return { error: 'No encontré esa cuenta.' };
+  const mes = mesDe(c.hoy);
+  const [cuotas, pagos, movs] = await c.db.batch([
+    c.db
+      .prepare(
+        `SELECT cc.id, cc.fecha, cc.descripcion, cc.cuotas, cc.valor_cuota, cc.monto_total, cat.nombre AS categoria,
+                SUM(CASE WHEN g.fecha <= ?2 THEN 1 ELSE 0 END) AS cobradas,
+                COALESCE(SUM(CASE WHEN g.fecha > ?2 THEN g.monto ELSE 0 END), 0) AS falta,
+                MIN(CASE WHEN g.fecha > ?2 THEN g.fecha END) AS proxima
+           FROM compras_cuotas cc JOIN categorias cat ON cat.id = cc.categoria_id
+           LEFT JOIN gastos g ON g.compra_id = cc.id AND g.eliminado_en IS NULL
+          WHERE cc.cuenta_id = ?1 AND cc.eliminado_en IS NULL
+          GROUP BY cc.id ORDER BY cc.fecha DESC, cc.id DESC`,
+      )
+      .bind(id, c.hoy),
+    c.db.prepare('SELECT id, fecha, monto, nota FROM pagos_tarjeta WHERE cuenta_id = ?1 AND eliminado_en IS NULL ORDER BY fecha DESC, id DESC LIMIT 30').bind(id),
+    c.db
+      .prepare(
+        `SELECT g.id, g.fecha, cat.nombre AS categoria, g.descripcion, g.monto, g.cuota, cc.cuotas
+           FROM gastos g JOIN categorias cat ON cat.id = g.categoria_id LEFT JOIN compras_cuotas cc ON cc.id = g.compra_id
+          WHERE g.cuenta_id = ?1 AND g.eliminado_en IS NULL AND g.fecha BETWEEN ?2 AND ?3
+          ORDER BY g.fecha DESC, g.id DESC`,
+      )
+      .bind(id, `${mes}-01`, `${mes}-31`),
+  ]);
+  type FC = { id: number; fecha: string; descripcion: string; cuotas: number; valor_cuota: number; monto_total: number; categoria: string; cobradas: number; falta: number; proxima: string | null };
+  return {
+    cuenta: formaCuenta(c, k),
+    compras: (cuotas.results as unknown as FC[]).map((x) => ({
+      id: x.id, fecha: formatoFecha(x.fecha), descripcion: x.descripcion, categoria: x.categoria, cuotas: x.cuotas,
+      valorCuota: x.valor_cuota, montoTotal: x.monto_total, cobradas: x.cobradas, falta: x.falta,
+      proxima: x.proxima ? formatoFecha(x.proxima) : '', terminada: x.falta <= 0,
+    })),
+    pagos: (pagos.results as { id: number; fecha: string; monto: number; nota: string }[]).map((x) => ({ ...x, fecha: formatoFecha(x.fecha) })),
+    movimientosMes: (movs.results as { id: number; fecha: string; categoria: string; descripcion: string; monto: number; cuota: number | null; cuotas: number | null }[])
+      .map((x) => ({ ...x, fechaISO: x.fecha, fecha: formatoFecha(x.fecha) })),
+  };
+}
+
+function diaValido(v: unknown): number | null | Fallo {
+  if (vacio(v)) return null;
+  const n = entero(v);
+  return n >= 1 && n <= 31 ? n : fallo('Los días de corte y pago van de 1 a 31.');
+}
+
+async function guardarCuenta(c: Ctx, p: P): Promise<Ok | Fallo> {
+  const nombre = texto(p.nombre, 40);
+  if (!nombre) return fallo('Escribe un nombre.');
+  const tipo = String(p.tipo ?? '') as TipoCuenta;
+  if (!TIPOS_CUENTA.includes(tipo)) return fallo('Elige el tipo de cuenta.');
+  const credito = tipo === 'credito';
+  let cupo: number | null = null, corte: number | null = null, pagoDia: number | null = null, saldo = 0;
+  if (credito) {
+    cupo = vacio(p.cupo) ? null : monto(p.cupo);
+    if (cupo !== null && (isNaN(cupo) || cupo < 0)) return fallo('El cupo no es válido.');
+    const dc = diaValido(p.diaCorte); if (dc !== null && typeof dc === 'object') return dc; corte = dc;
+    const dp = diaValido(p.diaPago); if (dp !== null && typeof dp === 'object') return dp; pagoDia = dp;
+    saldo = vacio(p.saldoInicial) ? 0 : monto(p.saldoInicial);
+    if (isNaN(saldo) || saldo < 0) return fallo('Lo ya usado no es válido.');
+  }
+  const repetida = await c.db.prepare('SELECT id FROM cuentas WHERE nombre = ?1 AND id IS NOT ?2').bind(nombre, vacio(p.id) ? null : entero(p.id)).first();
+  if (repetida) return fallo('Ya tienes una cuenta con ese nombre.');
+  if (!vacio(p.id)) {
+    const id = entero(p.id);
+    if (!credito) {
+      const cuotas = await c.db.prepare('SELECT 1 FROM compras_cuotas WHERE cuenta_id = ?1 AND eliminado_en IS NULL').bind(id).first();
+      if (cuotas) return fallo('Esta tarjeta tiene compras a cuotas: debe seguir siendo de crédito.');
+    }
+    const r = await c.db
+      .prepare('UPDATE cuentas SET nombre = ?2, tipo = ?3, cupo = ?4, dia_corte = ?5, dia_pago = ?6, saldo_inicial = ?7 WHERE id = ?1')
+      .bind(id, nombre, tipo, cupo, corte, pagoDia, saldo)
+      .run();
+    if (!r.meta.changes) return fallo('No encontré esa cuenta.');
+    return { ok: true, mensaje: 'Cuenta actualizada ✅', id };
+  }
+  const r = await c.db
+    .prepare(
+      `INSERT INTO cuentas (nombre, tipo, cupo, dia_corte, dia_pago, saldo_inicial, orden)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT COALESCE(MAX(orden), 0) + 1 FROM cuentas)) RETURNING id`,
+    )
+    .bind(nombre, tipo, cupo, corte, pagoDia, saldo)
+    .first<{ id: number }>();
+  return { ok: true, mensaje: 'Cuenta creada ✅', id: r?.id };
+}
+
+async function archivarCuenta(c: Ctx, idIn: unknown, activa: unknown): Promise<Ok | Fallo> {
+  const valor = activa === true || activa === 'true' || activa === 1 ? 1 : 0;
+  const r = await c.db.prepare('UPDATE cuentas SET activa = ?2 WHERE id = ?1').bind(entero(idIn), valor).run();
+  if (!r.meta.changes) return fallo('No encontré esa cuenta.');
+  return { ok: true, mensaje: valor ? 'Cuenta activada ✅' : 'Cuenta archivada ✅ (sus gastos se conservan)' };
+}
+
+async function registrarPagoTarjeta(c: Ctx, p: P): Promise<Ok | Fallo> {
+  const k = await c.db.prepare("SELECT id FROM cuentas WHERE id = ?1 AND tipo = 'credito'").bind(entero(p.cuentaId)).first<{ id: number }>();
+  if (!k) return fallo('Elige una tarjeta de crédito.');
+  const m = monto(p.monto);
+  if (isNaN(m) || m <= 0) return fallo('El monto no es válido.');
+  let fecha = c.hoy;
+  if (p.fecha) {
+    if (!fechaValida(p.fecha)) return fallo('La fecha no es válida.');
+    fecha = p.fecha;
+  }
+  const r = await c.db
+    .prepare('INSERT INTO pagos_tarjeta (cuenta_id, fecha, monto, nota) VALUES (?1, ?2, ?3, ?4) RETURNING id')
+    .bind(k.id, fecha, m, texto(p.nota, 120))
+    .first<{ id: number }>();
+  return { ok: true, mensaje: 'Pago registrado ✅', id: r?.id };
+}
+
+async function papeleraPago(c: Ctx, idIn: unknown, eliminar: boolean): Promise<Ok | Fallo> {
+  const r = await c.db
+    .prepare(
+      eliminar
+        ? 'UPDATE pagos_tarjeta SET eliminado_en = ?2 WHERE id = ?1 AND eliminado_en IS NULL'
+        : 'UPDATE pagos_tarjeta SET eliminado_en = NULL WHERE id = ?1 AND eliminado_en IS NOT NULL AND ?2 IS NOT NULL',
+    )
+    .bind(entero(idIn), ahoraISO())
+    .run();
+  if (!r.meta.changes) return fallo('No encontré ese pago.');
+  return { ok: true, mensaje: eliminar ? 'Pago eliminado ✅' : 'Pago restaurado ✅' };
+}
+
+/** todas=false: quita solo las cuotas que faltan (p. ej. la pagó completa); todas=true: borra la compra entera. */
+async function eliminarCompraCuotas(c: Ctx, idIn: unknown, todas: unknown): Promise<Ok | Fallo> {
+  const id = entero(idIn);
+  const marca = ahoraISO();
+  const completa = todas === true || todas === 'true' || todas === 1;
+  const stmts = [
+    c.db
+      .prepare(`UPDATE gastos SET eliminado_en = ?2 WHERE compra_id = ?1 AND eliminado_en IS NULL ${completa ? '' : 'AND fecha > ?3'}`)
+      .bind(...(completa ? [id, marca] : [id, marca, c.hoy])),
+  ];
+  if (completa) stmts.push(c.db.prepare('UPDATE compras_cuotas SET eliminado_en = ?2 WHERE id = ?1 AND eliminado_en IS NULL').bind(id, marca));
+  const res = await c.db.batch(stmts);
+  if (!res[0].meta.changes) return fallo(completa ? 'No encontré esa compra.' : 'Esa compra no tiene cuotas por cobrar.');
+  return { ok: true, mensaje: completa ? 'Compra eliminada ✅' : `Se quitaron ${res[0].meta.changes} cuotas futuras ✅`, marca };
+}
+
+async function restaurarCompraCuotas(c: Ctx, idIn: unknown, marca: unknown): Promise<Ok | Fallo> {
+  const id = entero(idIn);
+  const m = texto(marca, 30);
+  if (!m) return fallo('Falta la marca para deshacer.');
+  const res = await c.db.batch([
+    c.db.prepare('UPDATE gastos SET eliminado_en = NULL WHERE compra_id = ?1 AND eliminado_en = ?2').bind(id, m),
+    c.db.prepare('UPDATE compras_cuotas SET eliminado_en = NULL WHERE id = ?1 AND eliminado_en = ?2').bind(id, m),
+  ]);
+  if (!res[0].meta.changes && !res[1].meta.changes) return fallo('No había nada que deshacer.');
+  return { ok: true, mensaje: 'Compra restaurada ✅' };
+}

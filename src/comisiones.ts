@@ -5,6 +5,7 @@
 
 import type { Ctx } from './acciones';
 import { fechaValida, formatoFecha } from './fechas';
+import { leerCuenta } from './cuentas';
 
 type P = Record<string, unknown>;
 type Ok = { ok: true; mensaje: string; [k: string]: unknown };
@@ -188,12 +189,14 @@ async function registrarGastoComision(c: Ctx, p: P): Promise<Ok | Fallo> {
     if (!fechaValida(p.fecha)) return fallo('La fecha no es válida.');
     fecha = p.fecha;
   }
+  const cuenta = await leerCuenta(c, p);
+  if (cuenta && 'ok' in cuenta) return cuenta;
   const r = await c.db
     .prepare(
-      `INSERT INTO gastos_comision (comision_id, fecha, bolsa, descripcion, monto, id_externo)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id`,
+      `INSERT INTO gastos_comision (comision_id, fecha, bolsa, descripcion, monto, id_externo, cuenta_id)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id`,
     )
-    .bind(k.id, fecha, bolsa, texto(p.descripcion), m, idExterno)
+    .bind(k.id, fecha, bolsa, texto(p.descripcion), m, idExterno, cuenta?.id ?? null)
     .first<{ id: number }>();
   return { ok: true, mensaje: 'Gasto de comisión guardado ✅', id: r?.id };
 }
@@ -260,7 +263,7 @@ async function cambiarPapeleraComision(c: Ctx, idIn: unknown, eliminar: boolean)
  *  cuenta desde ayer (no se rompe la racha por no haber registrado todavía). */
 async function getRacha(c: Ctx) {
   const r = await c.db
-    .prepare('SELECT DISTINCT fecha FROM gastos WHERE eliminado_en IS NULL AND fecha <= ?1 ORDER BY fecha DESC LIMIT 400')
+    .prepare('SELECT DISTINCT fecha FROM gastos WHERE eliminado_en IS NULL AND fecha <= ?1 AND (cuota IS NULL OR cuota = 1) ORDER BY fecha DESC LIMIT 400')
     .bind(c.hoy)
     .all<{ fecha: string }>();
   const fechas = new Set(r.results.map((x) => x.fecha));

@@ -26,6 +26,7 @@ const ICONOS = {
   alert: '<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5M12 17.5v.01"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
+  card: '<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h4"/>',
   bag: '<rect x="3.5" y="7.5" width="17" height="12" rx="2.5"/><path d="M9 7.5V6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1.5M3.5 12.5h17"/>',
 };
 function pintarIconos(raiz) {
@@ -201,7 +202,7 @@ function gastosPendientes() {
     const d = x.params.datos;
     return {
       id: 'p' + x.ts, pendiente: true, fechaISO: d.fecha, categoria: d.categoria, descripcion: d.descripcion || '',
-      monto: (d.tipo === 'reembolso' ? -1 : 1) * Number(d.monto),
+      monto: (d.tipo === 'reembolso' ? -1 : 1) * (Number(d.cuotas) > 1 ? Number(d.valorCuota) || Math.floor(Number(d.monto) / Number(d.cuotas)) : Number(d.monto)),
     };
   });
 }
@@ -299,7 +300,7 @@ function abrirPagina(nombre) {
   el.classList.add('open');
   pilaPaginas.push(nombre);
   history.pushState({ capa: 'pagina' }, '');
-  ({ fijos: cargarFijos, ahorro: cargarAhorro, ingresos: cargarIngresos, gestion: cargarGestion, ajustes: pintarAjustes, comisiones: cargarComisiones })[nombre]?.();
+  ({ fijos: cargarFijos, ahorro: cargarAhorro, ingresos: cargarIngresos, gestion: cargarGestion, ajustes: pintarAjustes, comisiones: cargarComisiones, cuentas: cargarCuentas })[nombre]?.();
 }
 function cerrarPagina(desdeHistorial) {
   const nombre = pilaPaginas.pop();
@@ -318,6 +319,7 @@ function refrescar() {
   else if (p === 'ingresos') cargarIngresos();
   else if (p === 'gestion') cargarGestion();
   else if (p === 'comisiones') cargarComisiones();
+  else if (p === 'cuentas') cargarCuentas();
   cargarPantalla();
 }
 
@@ -373,6 +375,8 @@ const ACT = {
   togglePrivado() { S.privado = !S.privado; localStorage.setItem('privado', S.privado); pintarInicio(); },
   nuevoGasto: () => hojaGasto(null),
   nuevaComision: () => hojaComision(null),
+  nuevaCuenta: () => hojaFormCuenta(null),
+  cuenta: (id) => hojaCuenta(+id),
   comision: (id) => hojaDetalleComision(+id),
   devolverComision: (id) => devolverComision(+id),
   vistaMovs(v) { S.vistaMovs = v; $('segGastos').classList.toggle('active', v === 'gastos'); $('segPapelera').classList.toggle('active', v === 'papelera'); pintarMovs(); },
@@ -433,6 +437,7 @@ function cargarInicio() {
   cargar('getAhorroResumen', {}, (a) => { if (a && !a.error) { S.ahorro = a; pintarTileAhorro(); } }, { persistir: true });
   cargar('getRacha', {}, (r) => { $('racha').innerHTML = r && r.dias >= 2 ? `<span class="racha">🔥 ${r.dias} días seguidos</span>` : ''; }, { persistir: true });
   cargar('getComisiones', {}, (k) => { if (k && k.comisiones) { S.comisiones = k; pintarAvisoComision(); } }, { persistir: true });
+  cargar('getCuentas', {}, (k) => { if (k && k.cuentas) { S.cuentas = k.cuentas; pintarAvisoTarjeta(); } }, { persistir: true });
 }
 
 function pintarInicio() {
@@ -531,10 +536,12 @@ function listaAgrupada(lista, conPapelera) {
     const reembolso = Number(g.monto) < 0;
     const desc = (g.descripcion || '').trim();
     const mostrarDesc = desc && desc.toLowerCase() !== String(g.categoria).toLowerCase();
-    const tag = g.pendiente ? '<span class="tag">SIN ENVIAR</span>' : g.origen === 'sms' ? '<span class="tag gold">SMS</span>' : g.origen === 'fijo' ? '<span class="tag">FIJO</span>' : '';
+    const tag = (g.pendiente ? '<span class="tag">SIN ENVIAR</span>' : g.origen === 'sms' ? '<span class="tag gold">SMS</span>' : g.origen === 'fijo' ? '<span class="tag">FIJO</span>' : '')
+      + (g.cuota && g.cuotas ? `<span class="tag gold">${g.cuota}/${g.cuotas}</span>` : '');
+    const conCuenta = (txt) => [txt, g.cuenta].filter(Boolean).join(' · ');
     html += `<div class="item${g.pendiente ? ' pendiente' : ''}" ${conPapelera || g.pendiente ? '' : `data-act="editarGasto" data-arg="${g.id}"`}>
       <div class="avatar">${avatarCat(g.categoria)}</div>
-      <div class="body"><div class="t">${esc(mostrarDesc ? desc : g.categoria)}${tag}</div><div class="d">${esc(mostrarDesc ? g.categoria : '')}</div></div>
+      <div class="body"><div class="t">${esc(mostrarDesc ? desc : g.categoria)}${tag}</div><div class="d">${esc(conCuenta(mostrarDesc ? g.categoria : ''))}</div></div>
       <div class="amt num ${reembolso ? 'pos' : ''}">${reembolso ? '+' : ''}${fmt(Math.abs(g.monto))}
         ${conPapelera ? `<small><button class="link" data-act="restaurar" data-arg="${g.id}">Restaurar</button></small>` : ''}</div>
     </div>`;
@@ -581,6 +588,10 @@ function hojaGasto(g, { comisionId = null } = {}) {
   const nuevo = !g;
   let tipo = comisionId ? 'comision' : g && Number(g.monto) < 0 ? 'reembolso' : 'gasto';
   let bolsa = 'Viáticos';
+  const ctas = (S.cuentas || []).filter((k) => k.activa || (g && k.id === g.cuentaId));
+  const ultima = Number(localStorage.getItem('ultimaCuenta')) || null;
+  let cuentaSel = g ? (g.cuentaId ?? null) : (ctas.some((k) => k.id === ultima) ? ultima : null);
+  let cuentaCambiada = false;
   const masUsada = categoriasOrdenadas()[0];
   let cat = g ? g.categoria : (masUsada && usoCategorias()[masUsada.nombre] ? masUsada.nombre : null);
   const cats = categoriasOrdenadas();
@@ -597,6 +608,14 @@ function hojaGasto(g, { comisionId = null } = {}) {
       <div class="field"><label>Comisión</label><select id="gComision"><option value="">Cargando…</option></select></div>
       <div class="field"><label>Bolsa</label><div class="seg" id="gBolsa" style="margin:0"><button data-b="Viáticos">Viáticos</button><button data-b="Transporte">Transporte</button></div></div>
     </div>
+    <div class="field hidden" id="gCtaField"><label>Pagado con <span class="cat-elegida" id="gCtaTxt"></span></label><div class="cat-chips" id="gCtas"></div></div>
+    <div id="gCuotasBox" class="hidden">
+      <div class="two">
+        <div class="field"><label>Cuotas</label><input type="number" id="gCuotas" min="1" max="48" inputmode="numeric" value="1"></div>
+        <div class="field"><label>Valor de cada cuota</label><input type="text" id="gValorCuota" data-monto inputmode="numeric" placeholder="automático"></div>
+      </div>
+      <p class="hint" id="gCuotasTxt"></p>
+    </div>
     <div class="field"><label>Descripción</label><input type="text" id="gDesc" placeholder="¿En qué fue?" autocomplete="off" value="${g ? esc(g.descripcion || '') : ''}"></div>
     <div class="field"><label>Fecha</label><input type="date" id="gFecha" value="${g ? g.fechaISO : hoyISO()}"></div>
     <button class="btn" id="gGuardar">${nuevo ? 'Guardar' : 'Guardar cambios'}</button>
@@ -609,7 +628,35 @@ function hojaGasto(g, { comisionId = null } = {}) {
       $('gComBox').classList.toggle('hidden', !esCom);
       $('gDesc').placeholder = esCom ? '¿En qué fue? (opcional)' : tipo === 'reembolso' ? '¿Quién te reembolsó / por qué?' : '¿En qué fue?';
       if (esCom) llenarComisiones();
+      pintarCuotas();
     };
+    const cuentaDe = (id) => ctas.find((k) => k.id === id);
+    const pintarCtas = () => {
+      $('gCtaField').classList.toggle('hidden', !ctas.length);
+      $('gCtas').innerHTML = ctas.map((k) => `<button type="button" class="chip${k.id === cuentaSel ? ' active' : ''}" data-cta="${k.id}">${esc(k.nombre)}</button>`).join('')
+        + `<button type="button" class="chip${cuentaSel === null ? ' active' : ''}" data-cta="">Sin especificar</button>`;
+      const k = cuentaDe(cuentaSel);
+      $('gCtaTxt').innerHTML = k ? '· <b>' + esc(k.nombre) + '</b>' : '';
+    };
+    const pintarCuotas = () => {
+      const k = cuentaDe(cuentaSel);
+      const ver = nuevo && tipo === 'gasto' && k && k.tipo === 'credito';
+      $('gCuotasBox').classList.toggle('hidden', !ver);
+      if (!ver) return;
+      const n = Math.max(1, Math.min(48, Number($('gCuotas').value) || 1));
+      const total = Number(soloDigitos($('gMonto').value)) || 0;
+      const v = Number(soloDigitos($('gValorCuota').value)) || (n > 1 ? Math.floor(total / n) : total);
+      $('gValorCuota').placeholder = n > 1 && total ? miles(Math.floor(total / n)) : 'automático';
+      $('gCuotasTxt').textContent = n > 1 ? (total ? `${n} cuotas de ${fmt(v)}${v * n > total ? ` (total ${fmt(v * n)} con interés)` : ''} · cada mes resta solo la cuota` : 'Escribe el monto de la compra.')
+        : 'De contado: cuenta completo hoy.';
+    };
+    pintarCtas();
+    h.querySelector('#gCtas').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-cta]'); if (!b) return;
+      cuentaSel = b.dataset.cta ? Number(b.dataset.cta) : null; cuentaCambiada = true; vibrar(10);
+      pintarCtas(); pintarCuotas();
+    });
+    ['gCuotas', 'gValorCuota', 'gMonto'].forEach((id) => $(id).addEventListener('input', pintarCuotas));
     let comisionesCargadas = false;
     const llenarComisiones = () => {
       if (comisionesCargadas) return;
@@ -661,21 +708,29 @@ function hojaGasto(g, { comisionId = null } = {}) {
       if (tipo === 'comision') {
         const id = Number($('gComision').value);
         if (!id) { toast('Elige a cuál comisión pertenece.', true); return; }
-        const params = { comisionId: id, bolsa, descripcion, monto: String(monto), fecha, idExterno: 'app-' + idUnico() };
+        const params = { comisionId: id, bolsa, descripcion, monto: String(monto), fecha, idExterno: 'app-' + idUnico(), cuentaId: cuentaSel || '' };
+        if (cuentaSel) localStorage.setItem('ultimaCuenta', cuentaSel);
         if (await escribir($('gGuardar'), 'registrarGastoComision', params)) { vibrar(25); cerrarHoja(); refrescar(); }
         return;
       }
       if (!cat) { toast('Elige una categoría.', true); return; }
       if (nuevo) {
         // Se guarda en el celular y se cierra al instante; el envío va en segundo plano (ver cola de gastos).
-        encolarGasto({ fecha, categoria: cat, descripcion, monto: String(monto), tipo });
+        const datos = { fecha, categoria: cat, descripcion, monto: String(monto), tipo, cuentaId: cuentaSel || '' };
+        const k = cuentaDe(cuentaSel);
+        const nCuotas = k && k.tipo === 'credito' && tipo === 'gasto' ? Math.max(1, Math.min(48, Number($('gCuotas').value) || 1)) : 1;
+        if (nCuotas > 1) { datos.cuotas = nCuotas; datos.valorCuota = soloDigitos($('gValorCuota').value); }
+        if (cuentaSel) localStorage.setItem('ultimaCuenta', cuentaSel); else localStorage.removeItem('ultimaCuenta');
+        encolarGasto(datos);
         const uso = usoCategorias(); uso[cat] = (uso[cat] || 0) + 1; localStorage.setItem('usoCats', JSON.stringify(uso));
         vibrar(25); toast(tipo === 'reembolso' ? 'Reembolso guardado' : 'Gasto guardado'); cerrarHoja();
         if (ultimoInicio) pintarInicio();
         sincronizarCola();
       } else {
         const montoFinal = tipo === 'reembolso' ? -monto : monto;
-        if (await escribir($('gGuardar'), 'editarGasto', { id: g.id, fecha, categoria: cat, descripcion, monto: montoFinal })) { cerrarHoja(); refrescar(); }
+        const params = { id: g.id, fecha, categoria: cat, descripcion, monto: montoFinal };
+        if (cuentaCambiada) params.cuentaId = cuentaSel || '';
+        if (await escribir($('gGuardar'), 'editarGasto', params)) { cerrarHoja(); refrescar(); }
       }
     });
     if (!nuevo) {
@@ -715,6 +770,11 @@ function cargarMovs() {
   const cats = S.categorias.length ? S.categorias : JSON.parse(localStorage.getItem('categoriasCache') || '[]');
   sel.innerHTML = '<option value="">Todas</option>' + cats.map((c) => `<option value="${esc(c.nombre)}">${esc(c.nombre)}</option>`).join('');
   sel.value = actual;
+  const selC = $('movCuenta'), actualC = selC.value;
+  const ctas = S.cuentas || [];
+  selC.classList.toggle('hidden', !ctas.length);
+  selC.innerHTML = '<option value="">Todas las cuentas</option>' + ctas.map((k) => `<option value="${k.id}">${esc(k.nombre)}</option>`).join('') + '<option value="0">Sin especificar</option>';
+  selC.value = actualC;
   if (!S.movs.length) $('listaMovs').innerHTML = '<div class="sk" style="height:40px;margin:6px 0"></div>'.repeat(5);
   const mesPedido = S.mes;
   cargar('getGastos', { mesAbr: S.mes, incluirEliminados: true }, (r, _c, err) => {
@@ -727,13 +787,15 @@ function cargarMovs() {
 function pintarMovs() {
   const q = $('movBuscar').value.trim().toLowerCase();
   const cat = $('movCategoria').value;
+  const cta = $('movCuenta').value;
   const papelera = S.vistaMovs === 'papelera';
   const lista = S.movs.filter((g) => g.eliminado === papelera && (!cat || g.categoria === cat)
-    && (!q || `${g.descripcion} ${g.categoria} ${g.comercio || ''}`.toLowerCase().includes(q)));
+    && (!cta || (cta === '0' ? !g.cuentaId : String(g.cuentaId) === cta))
+    && (!q || `${g.descripcion} ${g.categoria} ${g.comercio || ''} ${g.cuenta || ''}`.toLowerCase().includes(q)));
   const total = lista.reduce((s, g) => s + Number(g.monto), 0);
   const cab = lista.length ? `<div class="row" style="padding:0 2px 4px"><span>${lista.length} ${papelera ? 'en la papelera' : lista.length === 1 ? 'movimiento' : 'movimientos'}</span><b class="num">${fmt(total)}</b></div>` : '';
   $('listaMovs').innerHTML = lista.length ? cab + listaAgrupada(lista, papelera)
-    : `<div class="empty">${papelera ? 'La papelera está vacía.' : q || cat ? 'Nada coincide.' : 'Sin gastos este mes.'}</div>`;
+    : `<div class="empty">${papelera ? 'La papelera está vacía.' : q || cat || cta ? 'Nada coincide.' : 'Sin gastos este mes.'}</div>`;
 }
 // Deslizar un gasto a la izquierda lo manda a la papelera, con "Deshacer" en el aviso.
 (() => {
@@ -777,6 +839,7 @@ function pintarMovs() {
 
 $('movBuscar').addEventListener('input', pintarMovs);
 $('movCategoria').addEventListener('change', pintarMovs);
+$('movCuenta').addEventListener('change', pintarMovs);
 
 // ---------------------------------------------------------------- PRESUPUESTO
 function anillo(pct, clase) {
@@ -1663,3 +1726,174 @@ function mostrarMascota() {
   setTimeout(() => el.classList.remove('show'), 4000);
 }
 setInterval(mostrarMascota, 15000);
+
+// ---------------------------------------------------------------- CUENTAS Y TARJETAS (app de Caro)
+const TIPOS_CUENTA = { credito: 'Tarjeta de crédito', debito: 'Débito / ahorros', efectivo: 'Efectivo', otra: 'Otra' };
+function cuandoTxt(dias) { return dias === 0 ? 'hoy' : dias === 1 ? 'mañana' : `en ${dias} días`; }
+function cargarCuentas() {
+  if (!S.cuentas) $('cuentasLista').innerHTML = '<div class="card"><div class="sk" style="height:70px"></div></div>';
+  cargar('getCuentas', {}, (k, _c, err) => {
+    if (err && !k) { $('cuentasLista').innerHTML = `<div class="card"><div class="empty">Sin conexión (${esc(err.message)})</div></div>`; return; }
+    if (!k || !k.cuentas) return;
+    S.cuentas = k.cuentas;
+    pintarCuentas(); pintarAvisoTarjeta();
+  }, { persistir: true });
+}
+function tarjetaCuenta(k) {
+  const credito = k.tipo === 'credito';
+  let cuerpo = '';
+  if (credito && k.cupo) {
+    const pct = Math.min(100, Math.round((k.usado / k.cupo) * 100));
+    cuerpo += `<div class="com-bolsa"><div class="h"><span>Usado</span><b class="num">${fmt(k.usado)} / ${fmt(k.cupo)}</b></div>
+      <div class="bar"><i class="${pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : ''}" style="width:${Math.max(0, pct)}%"></i></div>
+      <div class="s">Disponible ${fmt(k.disponible)}</div></div>`;
+  } else if (credito) {
+    cuerpo += `<div class="row" style="padding:2px 0 8px"><span>Deuda</span><b class="num">${fmt(k.usado)}</b></div>`;
+  }
+  cuerpo += `<div class="row" style="padding:2px 0"><span>Este mes</span><b class="num">${fmt(k.cargosMes)}</b></div>`;
+  const fechas = [k.proximoCorte ? `Corte ${esc(k.proximoCorteTxt.slice(0, 5))}` : '', k.proximoPago ? `Pago ${esc(k.proximoPagoTxt.slice(0, 5))} (${cuandoTxt(k.diasParaPago)})` : ''].filter(Boolean).join(' · ');
+  return `<div class="card com-card${k.activa ? '' : ' archivada'}" data-act="cuenta" data-arg="${k.id}">
+    <div class="com-head"><div><div class="t">${esc(k.nombre)}</div><div class="d">${esc(TIPOS_CUENTA[k.tipo])}${fechas ? ' · ' + fechas : ''}</div></div>
+      <span class="com-estado${k.activa ? ' activa' : ''}">${k.activa ? (credito ? 'Crédito' : 'Activa') : 'Archivada'}</span></div>
+    ${cuerpo}</div>`;
+}
+function pintarCuentas() {
+  const lista = S.cuentas || [];
+  $('cuentasLista').innerHTML = lista.length ? lista.map(tarjetaCuenta).join('')
+    : '<div class="card"><div class="empty">Agrega tus tarjetas y cuentas para saber con qué pagaste cada gasto.</div><button class="btn" data-act="nuevaCuenta" style="margin-top:12px">Agregar cuenta o tarjeta</button></div>';
+}
+function pintarAvisoTarjeta() {
+  const prox = (S.cuentas || []).filter((k) => k.activa && k.tipo === 'credito' && k.diasParaPago !== null && k.diasParaPago <= 3)
+    .sort((a, b) => a.diasParaPago - b.diasParaPago);
+  $('alertaTarjeta').innerHTML = prox.length
+    ? `<div class="alert${prox[0].diasParaPago === 0 ? ' bad' : ''}" data-act="abrirPagina" data-arg="cuentas">${icono('card')}<span class="grow">Pagas tu ${esc(prox[0].nombre)} ${cuandoTxt(prox[0].diasParaPago)}${prox.length > 1 ? ` (+${prox.length - 1})` : ''}</span>${icono('right')}</div>` : '';
+}
+function hojaFormCuenta(k) {
+  let tipo = k ? k.tipo : 'credito';
+  abrirHoja(`<h3>${k ? 'Editar cuenta' : 'Nueva cuenta o tarjeta'}</h3>
+    <div class="field"><label>Nombre</label><input type="text" id="ctNombre" placeholder="Ej. Visa Bancolombia, Nequi" autocomplete="off" value="${k ? esc(k.nombre) : ''}"></div>
+    <div class="field"><label>Tipo</label><select id="ctTipo">${Object.entries(TIPOS_CUENTA).map(([v, n]) => `<option value="${v}"${v === tipo ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
+    <div id="ctCredito">
+      <div class="two">
+        <div class="field"><label>Cupo</label><input type="text" id="ctCupo" data-monto inputmode="numeric" placeholder="0" value="${k && k.cupo ? miles(k.cupo) : ''}"></div>
+        <div class="field"><label>Ya usado hoy</label><input type="text" id="ctSaldo" data-monto inputmode="numeric" placeholder="0" value="${k && k.saldoInicial ? miles(k.saldoInicial) : ''}"></div>
+      </div>
+      <div class="two">
+        <div class="field"><label>Día de corte</label><input type="number" id="ctCorte" min="1" max="31" inputmode="numeric" placeholder="1–31" value="${k && k.diaCorte ? k.diaCorte : ''}"></div>
+        <div class="field"><label>Día de pago</label><input type="number" id="ctPago" min="1" max="31" inputmode="numeric" placeholder="1–31" value="${k && k.diaPago ? k.diaPago : ''}"></div>
+      </div>
+      <p class="hint">"Ya usado hoy" es la deuda que la tarjeta ya tenía antes de registrarla aquí.</p>
+    </div>
+    <button class="btn" id="ctOk">${k ? 'Guardar cambios' : 'Crear'}</button>`, () => {
+    const verCredito = () => $('ctCredito').classList.toggle('hidden', $('ctTipo').value !== 'credito');
+    verCredito();
+    $('ctTipo').addEventListener('change', verCredito);
+    if (!k) setTimeout(() => $('ctNombre').focus(), 250);
+    $('ctOk').addEventListener('click', async () => {
+      const params = { id: k ? k.id : undefined, nombre: $('ctNombre').value.trim(), tipo: $('ctTipo').value,
+        cupo: soloDigitos($('ctCupo').value), saldoInicial: soloDigitos($('ctSaldo').value), diaCorte: $('ctCorte').value, diaPago: $('ctPago').value };
+      if (!params.nombre) { toast('Escribe un nombre.', true); return; }
+      if (await escribir($('ctOk'), 'guardarCuenta', params)) { cerrarHoja(); refrescar(); }
+    });
+  });
+}
+async function hojaCuenta(id) {
+  const base = (S.cuentas || []).find((x) => x.id === id);
+  if (!base) return;
+  abrirHoja(`<h3>${esc(base.nombre)}</h3><div class="sk" style="height:120px"></div>`);
+  let t;
+  try { t = await api('getTarjeta', { id }); } catch (e) { toast('Sin conexión: ' + e.message, true); cerrarHoja(); return; }
+  if (!t || t.error || t.ok === false || !t.cuenta) { toast((t && (t.error || t.mensaje)) || 'No se pudo cargar.', true); cerrarHoja(); return; }
+  const k = t.cuenta, credito = k.tipo === 'credito';
+  const pendientes = t.compras.filter((x) => !x.terminada);
+  const compras = pendientes.length ? pendientes.map((x) => `
+    <div class="item" data-compra="${x.id}"><div class="avatar">${avatarCat(x.categoria)}</div>
+      <div class="body"><div class="t">${esc(x.descripcion || x.categoria)}<span class="tag gold">${x.cobradas}/${x.cuotas}</span></div>
+      <div class="d">${fmt(x.valorCuota)} por mes · próxima ${esc(x.proxima.slice(0, 5))}</div></div>
+      <div class="amt num">${fmt(x.falta)}</div></div>`).join('') : '<div class="empty">Sin cuotas pendientes.</div>';
+  const pagos = t.pagos.length ? t.pagos.map((x) => `
+    <div class="item" data-pago="${x.id}"><div class="avatar">${icono('check')}</div>
+      <div class="body"><div class="t">Pago${x.nota ? ' · ' + esc(x.nota) : ''}</div><div class="d">${esc(x.fecha)}</div></div>
+      <div class="amt num pos">${fmt(x.monto)}</div></div>`).join('') : '<div class="empty">Aún no hay pagos registrados.</div>';
+  const movs = t.movimientosMes.length ? t.movimientosMes.map((g) => `
+    <div class="item"><div class="avatar">${avatarCat(g.categoria)}</div>
+      <div class="body"><div class="t">${esc(g.descripcion || g.categoria)}${g.cuota ? `<span class="tag gold">${g.cuota}/${g.cuotas}</span>` : ''}</div><div class="d">${esc(g.fecha)} · ${esc(g.categoria)}</div></div>
+      <div class="amt num">${fmt(g.monto)}</div></div>`).join('') : '<div class="empty">Nada este mes.</div>';
+  abrirHoja(`<h3>${esc(k.nombre)}</h3>
+    <p class="lead">${esc(TIPOS_CUENTA[k.tipo])}${k.activa ? '' : ' · archivada'}</p>
+    ${credito ? `<div class="card" style="margin:0 0 12px">
+      ${k.cupo ? `<div class="row"><span>Cupo</span><b class="num">${fmt(k.cupo)}</b></div>` : ''}
+      <div class="row"><span>Usado</span><b class="num">${fmt(k.usado)}</b></div>
+      ${k.cupo ? `<div class="row"><span>Disponible</span><b class="num ${k.disponible < 0 ? 'neg' : 'pos'}">${fmt(k.disponible)}</b></div>` : ''}
+      <div class="row"><span>Cargos de este mes</span><b class="num">${fmt(k.cargosMes)}</b></div>
+      ${k.proximoCorte ? `<div class="row"><span>Próximo corte</span><b>${esc(k.proximoCorteTxt)}</b></div>` : ''}
+      ${k.proximoPago ? `<div class="row"><span>Próximo pago</span><b>${esc(k.proximoPagoTxt)} (${cuandoTxt(k.diasParaPago)})</b></div>` : ''}
+    </div>
+    <button class="btn" id="tjPagar">Registrar pago</button>
+    <div class="card-title" style="margin-top:16px"><h2>Cuotas pendientes</h2></div><div class="card menu" style="margin:0 0 6px">${compras}</div>
+    ${pendientes.length ? '<p class="hint">Toca una compra para quitar sus cuotas futuras o borrarla.</p>' : ''}
+    <div class="card-title" style="margin-top:10px"><h2>Pagos</h2></div><div class="card menu" style="margin:0 0 6px">${pagos}</div>
+    ${t.pagos.length ? '<p class="hint">Toca un pago para eliminarlo.</p>' : ''}` : `<div class="card" style="margin:0 0 12px"><div class="row"><span>Gastado este mes</span><b class="num">${fmt(k.cargosMes)}</b></div></div>`}
+    <div class="card-title" style="margin-top:10px"><h2>Este mes</h2></div><div class="card menu" style="margin:0 0 12px">${movs}</div>
+    <button class="btn ghost" id="tjEditar">Editar</button>
+    <button class="btn ${k.activa ? 'danger' : 'ghost'}" id="tjArchivar">${k.activa ? 'Archivar' : 'Volver a activar'}</button>`, (h) => {
+    if (credito) {
+      $('tjPagar').addEventListener('click', () => hojaPagoTarjeta(k));
+      h.querySelectorAll('[data-compra]').forEach((el) => el.addEventListener('click', () => hojaCompraCuotas(k, t.compras.find((x) => x.id === +el.dataset.compra))));
+      h.querySelectorAll('[data-pago]').forEach((el) => el.addEventListener('click', async () => {
+        const pid = +el.dataset.pago;
+        if (!(await confirmar('¿Eliminar este pago?', 'La deuda de la tarjeta vuelve a subir.', { ok: 'Eliminar', peligro: true }))) return;
+        if (await escribir(null, 'eliminarPagoTarjeta', { id: pid })) {
+          refrescar();
+          toastAccion('Pago eliminado', 'Deshacer', async () => { if (await escribir(null, 'restaurarPagoTarjeta', { id: pid })) refrescar(); });
+        }
+      }));
+    }
+    $('tjEditar').addEventListener('click', () => hojaFormCuenta(k));
+    $('tjArchivar').addEventListener('click', async () => {
+      if (k.activa && !(await confirmar('¿Archivar esta cuenta?', 'Deja de salir al registrar gastos. Sus gastos y cuotas se conservan.', { ok: 'Archivar', peligro: true }))) return;
+      cerrarHoja();
+      if (await escribir(null, 'archivarCuenta', { id: k.id, activa: !k.activa })) refrescar();
+    });
+  });
+}
+function hojaPagoTarjeta(k) {
+  abrirHoja(`<h3>Pago a ${esc(k.nombre)}</h3>
+    <div class="amount"><span>$</span><input id="ptMonto" data-monto inputmode="numeric" placeholder="0" value="${k.cargosMes > 0 ? miles(k.cargosMes) : ''}"></div>
+    <div class="field"><label>Fecha</label><input type="date" id="ptFecha" value="${hoyISO()}"></div>
+    <div class="field"><label>Nota</label><input type="text" id="ptNota" placeholder="Opcional" autocomplete="off"></div>
+    <p class="hint">El pago libera cupo. No cuenta como gasto: lo que compraste ya se contó.</p>
+    <button class="btn" id="ptOk">Registrar pago</button>`, () => {
+    $('ptOk').addEventListener('click', async () => {
+      const monto = soloDigitos($('ptMonto').value);
+      if (!Number(monto)) { toast('Escribe el monto.', true); return; }
+      if (await escribir($('ptOk'), 'registrarPagoTarjeta', { cuentaId: k.id, monto, fecha: $('ptFecha').value, nota: $('ptNota').value.trim() })) {
+        vibrar(40); cerrarHoja(); lanzarConfeti(); refrescar();
+      }
+    });
+  });
+}
+function hojaCompraCuotas(k, x) {
+  if (!x) return;
+  abrirHoja(`<h3>${esc(x.descripcion || x.categoria)}</h3>
+    <p class="lead">${esc(x.fecha)} · ${fmt(x.montoTotal)} a ${x.cuotas} cuotas de ${fmt(x.valorCuota)}</p>
+    <div class="card" style="margin:0 0 12px">
+      <div class="row"><span>Cuotas cobradas</span><b>${x.cobradas} de ${x.cuotas}</b></div>
+      <div class="row"><span>Falta por cobrar</span><b class="num">${fmt(x.falta)}</b></div>
+    </div>
+    <button class="btn ghost" id="ccFuturas">Ya la pagué completa: quitar cuotas futuras</button>
+    <button class="btn danger" id="ccBorrar">Eliminar la compra (fue un error)</button>`, () => {
+    const quitar = async (todas) => {
+      const titulo = todas ? '¿Eliminar la compra?' : '¿Quitar las cuotas futuras?';
+      const texto = todas ? 'Se borran todas sus cuotas, también las de meses pasados.' : 'Las cuotas ya cobradas se quedan; las que faltan dejan de contar.';
+      if (!(await confirmar(titulo, texto, { ok: todas ? 'Eliminar' : 'Quitar', peligro: true }))) return;
+      const r = await escribir(null, 'eliminarCompraCuotas', { id: x.id, todas });
+      if (r) {
+        refrescar();
+        toastAccion(r.mensaje || 'Listo', 'Deshacer', async () => { if (await escribir(null, 'restaurarCompraCuotas', { id: x.id, marca: r.marca })) refrescar(); });
+      }
+    };
+    $('ccFuturas').addEventListener('click', () => quitar(false));
+    $('ccBorrar').addEventListener('click', () => quitar(true));
+  });
+}

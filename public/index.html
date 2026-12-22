@@ -60,6 +60,7 @@ try { var t = localStorage.getItem('temaNombre'), m = localStorage.getItem('tema
     <div class="card hero" id="hero"></div>
     <div id="alertaPresu"></div>
     <div id="alertaComision"></div>
+    <div id="alertaTarjeta"></div>
     <div class="grid2">
       <div class="card tile" data-act="abrirPagina" data-arg="fijos" id="tileFijos"></div>
       <div class="card tile" data-act="abrirPagina" data-arg="ahorro" id="tileAhorro"></div>
@@ -81,6 +82,7 @@ try { var t = localStorage.getItem('temaNombre'), m = localStorage.getItem('tema
     <div class="search">
       <input type="search" id="movBuscar" placeholder="Buscar" autocomplete="off">
       <select id="movCategoria"></select>
+      <select id="movCuenta" class="hidden"></select>
     </div>
     <div class="card" id="listaMovs"></div>
   </section>
@@ -102,6 +104,7 @@ try { var t = localStorage.getItem('temaNombre'), m = localStorage.getItem('tema
       <div class="item" data-act="abrirPagina" data-arg="fijos"><div class="avatar" data-icon="check"></div><div class="body"><div class="t">Pagos fijos</div><div class="d">Lo que tienes que pagar este mes</div></div><svg class="chev" data-icon="right"></svg></div>
       <div class="item" data-act="abrirPagina" data-arg="ingresos"><div class="avatar" data-icon="in"></div><div class="body"><div class="t">Ingresos</div><div class="d">Nómina, arriendo, primas</div></div><svg class="chev" data-icon="right"></svg></div>
       <div class="item" data-act="abrirPagina" data-arg="ahorro"><div class="avatar" data-icon="piggy"></div><div class="body"><div class="t">Ahorro</div><div class="d">Aportes, retiros y saldo</div></div><svg class="chev" data-icon="right"></svg></div>
+      <div class="item" data-act="abrirPagina" data-arg="cuentas"><div class="avatar" data-icon="card"></div><div class="body"><div class="t">Cuentas y tarjetas</div><div class="d">Cupo, cuotas, corte y pago</div></div><svg class="chev" data-icon="right"></svg></div>
       <div class="item" data-act="abrirPagina" data-arg="comisiones"><div class="avatar" data-icon="bag"></div><div class="body"><div class="t">Comisiones</div><div class="d">Viáticos y transporte de los viajes</div></div><svg class="chev" data-icon="right"></svg></div>
     </div>
     <div class="card menu">
@@ -133,6 +136,13 @@ try { var t = localStorage.getItem('temaNombre'), m = localStorage.getItem('tema
   <div class="top"><button class="back" data-act="cerrarPagina"><svg data-icon="left"></svg>Volver</button></div>
   <div class="card hero" id="ahorroHero"></div>
   <div class="card"><div class="card-title"><h2>Por mes</h2></div><div id="ahorroLista"></div></div>
+</div></div>
+
+<div class="page" id="p-cuentas"><div class="app">
+  <div class="top"><button class="back" data-act="cerrarPagina"><svg data-icon="left"></svg>Volver</button><button class="link" data-act="nuevaCuenta">+ Nueva</button></div>
+  <p class="eyebrow">Cuentas y tarjetas</p><h1 style="margin:0 0 14px;font-size:30px;letter-spacing:-.02em">¿Con qué pagas?</h1>
+  <div id="cuentasLista"></div>
+  <p class="hint" style="margin:4px 2px 0">Las compras a cuotas restan solo la cuota de cada mes. El cupo usado incluye las cuotas que faltan, como lo cuenta el banco.</p>
 </div></div>
 
 <div class="page" id="p-comisiones"><div class="app">
@@ -182,6 +192,7 @@ try { var t = localStorage.getItem('temaNombre'), m = localStorage.getItem('tema
       <div class="row" style="padding:8px 0"><span>Presupuesto al llegar al límite</span><label class="switch"><input type="checkbox" data-aviso="aviso_presupuesto"><i></i></label></div>
       <div class="row" style="padding:8px 0"><span>Recordatorio 9 p. m. si no registraste nada</span><label class="switch"><input type="checkbox" data-aviso="aviso_noche"><i></i></label></div>
       <div class="row" style="padding:8px 0"><span>Resumen del domingo</span><label class="switch"><input type="checkbox" data-aviso="aviso_semanal"><i></i></label></div>
+      <div class="row" style="padding:8px 0"><span>Tarjetas: corte y pago</span><label class="switch"><input type="checkbox" data-aviso="aviso_tarjetas"><i></i></label></div>
       <button class="btn ghost" data-act="probarPush" style="margin-top:8px">Enviar notificación de prueba</button>
     </div>
   </div>
