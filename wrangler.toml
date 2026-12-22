@@ -1,0 +1,43 @@
+# finanzas-caro — API compatible con el Apps Script + frontend estático.
+# Este archivo va al repo público: aquí NO hay secretos.
+# Secretos (wrangler secret put): API_KEY  (y opcional HOJA_URL).
+# En local los secretos van en .dev.vars (ignorado por git).
+
+name = "finanzas-caro"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+workers_dev = true
+preview_urls = false
+
+# Frontend (fase 3). Las peticiones a archivos estáticos son gratis e ilimitadas
+# y no ejecutan el Worker. /api no es un archivo, así que llega al Worker.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "finanzas-caro"
+# Se reemplaza por el id real después de `wrangler d1 create finanzas-caro`.
+# En local (wrangler dev) cualquier valor sirve.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+ZONA_HORARIA = "America/Bogota"
+# Orígenes que pueden llamar la API desde otro dominio (la app vieja en GitHub Pages
+# durante la prueba en paralelo). Separados por coma.
+ORIGENES_PERMITIDOS = ""
+# Notificaciones push: las llaves VAPID van como secretos (VAPID_PUBLICA y VAPID_PRIVADA),
+# se crean con `node scripts/vapid.mjs --produccion` (ver README, "Notificaciones").
+APP_URL = ""
+
+# Avisos programados (gratis en el plan Free). Horas en UTC: 13:00 = 8:00 Bogotá, 02:00 = 21:00 Bogotá.
+[triggers]
+crons = ["0 13 * * *", "0 2 * * *"]
+
+# Workers Logs queda apagado a propósito: desde el 1-dic-2026 sigue la tarifa de
+# Observability y no pude confirmar su cupo gratis. Para depurar: `wrangler tail` (gratis).
+[observability]
+enabled = false

@@ -1,0 +1,2 @@
+# Copia este archivo como .dev.vars (solo local, ignorado por git).
+API_KEY=pon-aqui-una-llave-larga-solo-para-desarrollo

@@ -1,0 +1,16 @@
+{
+  "name": "finanzas-caro",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "tipos": "wrangler types",
+    "check": "tsc --noEmit",
+    "db:migrar:local": "wrangler d1 migrations apply finanzas-caro --local",
+    "db:importar:local": "wrangler d1 execute finanzas-caro --local --file seed/datos.sql"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "wrangler": "4.173.1"
+  }
+}

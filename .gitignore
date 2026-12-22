@@ -1,0 +1,18 @@
+node_modules/
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env*
+# Datos personales: NUNCA al repo público
+seed/
+viejo/
+*.xlsx
+*.csv
+!.dev.vars.ejemplo
+seed_*/
+
+# Guía local para replicar la app (tiene rutas de este PC)
+REPLICAR.md
+
+# Propuestas de diseño (borradores locales)
+diseno/
