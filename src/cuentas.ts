@@ -145,7 +145,7 @@ async function conTry(fn: () => Promise<Ok | Fallo>): Promise<Ok | Fallo> {
 }
 
 interface FilaCuenta {
-  id: number; nombre: string; tipo: TipoCuenta; cupo: number | null; dia_corte: number | null; dia_pago: number | null;
+  id: number; nombre: string; banco: string | null; ultimos: string | null; tipo: TipoCuenta; cupo: number | null; dia_corte: number | null; dia_pago: number | null;
   saldo_inicial: number; activa: number; cargos: number; cargos_com: number; pagos: number; cargos_mes: number;
 }
 
@@ -172,7 +172,7 @@ function formaCuenta(c: Ctx, k: FilaCuenta) {
   const proximoCorte = credito && k.dia_corte ? proximaFecha(c.hoy, k.dia_corte) : null;
   const proximoPago = credito && k.dia_pago ? proximaFecha(c.hoy, k.dia_pago) : null;
   return {
-    id: k.id, nombre: k.nombre, tipo: k.tipo, activa: !!k.activa,
+    id: k.id, nombre: k.nombre, banco: k.banco || '', ultimos: k.ultimos || '', tipo: k.tipo, activa: !!k.activa,
     cupo: k.cupo, diaCorte: k.dia_corte, diaPago: k.dia_pago, saldoInicial: k.saldo_inicial,
     usado, disponible: credito && k.cupo !== null && usado !== null ? k.cupo - usado : null,
     cargosMes: k.cargos_mes,
@@ -241,6 +241,9 @@ async function guardarCuenta(c: Ctx, p: P): Promise<Ok | Fallo> {
   if (!nombre) return fallo('Escribe un nombre.');
   const tipo = String(p.tipo ?? '') as TipoCuenta;
   if (!TIPOS_CUENTA.includes(tipo)) return fallo('Elige el tipo de cuenta.');
+  const banco = texto(p.banco, 40) || null;
+  const ultimos = String(p.ultimos ?? '').replace(/\D/g, '') || null;
+  if (ultimos && (ultimos.length < 3 || ultimos.length > 4)) return fallo('Escribe solo los últimos 3 o 4 dígitos.');
   const credito = tipo === 'credito';
   let cupo: number | null = null, corte: number | null = null, pagoDia: number | null = null, saldo = 0;
   if (credito) {
@@ -260,18 +263,18 @@ async function guardarCuenta(c: Ctx, p: P): Promise<Ok | Fallo> {
       if (cuotas) return fallo('Esta tarjeta tiene compras a cuotas: debe seguir siendo de crédito.');
     }
     const r = await c.db
-      .prepare('UPDATE cuentas SET nombre = ?2, tipo = ?3, cupo = ?4, dia_corte = ?5, dia_pago = ?6, saldo_inicial = ?7 WHERE id = ?1')
-      .bind(id, nombre, tipo, cupo, corte, pagoDia, saldo)
+      .prepare('UPDATE cuentas SET nombre = ?2, tipo = ?3, cupo = ?4, dia_corte = ?5, dia_pago = ?6, saldo_inicial = ?7, banco = ?8, ultimos = ?9 WHERE id = ?1')
+      .bind(id, nombre, tipo, cupo, corte, pagoDia, saldo, banco, ultimos)
       .run();
     if (!r.meta.changes) return fallo('No encontré esa cuenta.');
     return { ok: true, mensaje: 'Cuenta actualizada ✅', id };
   }
   const r = await c.db
     .prepare(
-      `INSERT INTO cuentas (nombre, tipo, cupo, dia_corte, dia_pago, saldo_inicial, orden)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT COALESCE(MAX(orden), 0) + 1 FROM cuentas)) RETURNING id`,
+      `INSERT INTO cuentas (nombre, tipo, cupo, dia_corte, dia_pago, saldo_inicial, banco, ultimos, orden)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT COALESCE(MAX(orden), 0) + 1 FROM cuentas)) RETURNING id`,
     )
-    .bind(nombre, tipo, cupo, corte, pagoDia, saldo)
+    .bind(nombre, tipo, cupo, corte, pagoDia, saldo, banco, ultimos)
     .first<{ id: number }>();
   return { ok: true, mensaje: 'Cuenta creada ✅', id: r?.id };
 }

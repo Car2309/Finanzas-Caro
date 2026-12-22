@@ -388,6 +388,9 @@ check(api('archivarCuenta', {'id': deb, 'activa': False})['ok'] and api('registr
 check(api('archivarCuenta', {'id': deb, 'activa': True})['ok'], 'volver a activarla')
 check(api('guardarCuenta', {'id': visa, 'nombre': 'Visa Prueba', 'tipo': 'credito', 'cupo': 6000000, 'saldoInicial': 200000, 'diaCorte': 25, 'diaPago': 10})['ok']
       and next(x for x in api('getCuentas')['cuentas'] if x['id'] == visa)['disponible'] == 6000000 - 1020000, 'editar cupo')
+check(api('guardarCuenta', {'nombre': 'Z', 'tipo': 'debito', 'ultimos': '12'})['ok'] is False, 'últimos dígitos: solo 3 o 4')
+r = api('guardarCuenta', {'nombre': 'Ahorros Prueba', 'tipo': 'debito', 'banco': 'Banco X', 'ultimos': '0987'})
+check(r['ok'] and next(x for x in api('getCuentas')['cuentas'] if x['id'] == r['id'])['ultimos'] == '0987', 'guarda banco y últimos dígitos')
 check(api('guardarCuenta', {'id': visa, 'nombre': 'Visa Prueba', 'tipo': 'debito'})['ok'] is False, 'no deja volver débito una tarjeta con cuotas')
 check(api('guardarAviso', {'clave': 'aviso_tarjetas', 'valor': False})['ok'] and api('guardarAviso', {'clave': 'aviso_tarjetas', 'valor': True})['ok'], 'switch de avisos de tarjetas')
 

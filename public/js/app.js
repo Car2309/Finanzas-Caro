@@ -1728,7 +1728,8 @@ function mostrarMascota() {
 setInterval(mostrarMascota, 15000);
 
 // ---------------------------------------------------------------- CUENTAS Y TARJETAS (app de Caro)
-const TIPOS_CUENTA = { credito: 'Tarjeta de crédito', debito: 'Débito / ahorros', efectivo: 'Efectivo', otra: 'Otra' };
+const TIPOS_CUENTA = { credito: 'Tarjeta de crédito', debito: 'Ahorros / débito', efectivo: 'Efectivo', otra: 'Otra' };
+const detalleCuenta = (k) => [k.banco, k.ultimos ? '•••• ' + k.ultimos : ''].filter(Boolean).join(' ');
 function cuandoTxt(dias) { return dias === 0 ? 'hoy' : dias === 1 ? 'mañana' : `en ${dias} días`; }
 function cargarCuentas() {
   if (!S.cuentas) $('cuentasLista').innerHTML = '<div class="card"><div class="sk" style="height:70px"></div></div>';
@@ -1753,7 +1754,7 @@ function tarjetaCuenta(k) {
   cuerpo += `<div class="row" style="padding:2px 0"><span>Este mes</span><b class="num">${fmt(k.cargosMes)}</b></div>`;
   const fechas = [k.proximoCorte ? `Corte ${esc(k.proximoCorteTxt.slice(0, 5))}` : '', k.proximoPago ? `Pago ${esc(k.proximoPagoTxt.slice(0, 5))} (${cuandoTxt(k.diasParaPago)})` : ''].filter(Boolean).join(' · ');
   return `<div class="card com-card${k.activa ? '' : ' archivada'}" data-act="cuenta" data-arg="${k.id}">
-    <div class="com-head"><div><div class="t">${esc(k.nombre)}</div><div class="d">${esc(TIPOS_CUENTA[k.tipo])}${fechas ? ' · ' + fechas : ''}</div></div>
+    <div class="com-head"><div><div class="t">${esc(k.nombre)}</div><div class="d">${esc([TIPOS_CUENTA[k.tipo], detalleCuenta(k)].filter(Boolean).join(' · '))}${fechas ? ' · ' + fechas : ''}</div></div>
       <span class="com-estado${k.activa ? ' activa' : ''}">${k.activa ? (credito ? 'Crédito' : 'Activa') : 'Archivada'}</span></div>
     ${cuerpo}</div>`;
 }
@@ -1772,6 +1773,10 @@ function hojaFormCuenta(k) {
   let tipo = k ? k.tipo : 'credito';
   abrirHoja(`<h3>${k ? 'Editar cuenta' : 'Nueva cuenta o tarjeta'}</h3>
     <div class="field"><label>Nombre</label><input type="text" id="ctNombre" placeholder="Ej. Visa Bancolombia, Nequi" autocomplete="off" value="${k ? esc(k.nombre) : ''}"></div>
+    <div class="two">
+      <div class="field"><label>Banco</label><input type="text" id="ctBanco" placeholder="Ej. Bancolombia" autocomplete="off" value="${k ? esc(k.banco || '') : ''}"></div>
+      <div class="field"><label>Últimos dígitos</label><input type="text" id="ctUltimos" inputmode="numeric" maxlength="4" placeholder="1234" autocomplete="off" value="${k ? esc(k.ultimos || '') : ''}"></div>
+    </div>
     <div class="field"><label>Tipo</label><select id="ctTipo">${Object.entries(TIPOS_CUENTA).map(([v, n]) => `<option value="${v}"${v === tipo ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
     <div id="ctCredito">
       <div class="two">
@@ -1791,6 +1796,7 @@ function hojaFormCuenta(k) {
     if (!k) setTimeout(() => $('ctNombre').focus(), 250);
     $('ctOk').addEventListener('click', async () => {
       const params = { id: k ? k.id : undefined, nombre: $('ctNombre').value.trim(), tipo: $('ctTipo').value,
+        banco: $('ctBanco').value.trim(), ultimos: $('ctUltimos').value.trim(),
         cupo: soloDigitos($('ctCupo').value), saldoInicial: soloDigitos($('ctSaldo').value), diaCorte: $('ctCorte').value, diaPago: $('ctPago').value };
       if (!params.nombre) { toast('Escribe un nombre.', true); return; }
       if (await escribir($('ctOk'), 'guardarCuenta', params)) { cerrarHoja(); refrescar(); }
@@ -1820,7 +1826,7 @@ async function hojaCuenta(id) {
       <div class="body"><div class="t">${esc(g.descripcion || g.categoria)}${g.cuota ? `<span class="tag gold">${g.cuota}/${g.cuotas}</span>` : ''}</div><div class="d">${esc(g.fecha)} · ${esc(g.categoria)}</div></div>
       <div class="amt num">${fmt(g.monto)}</div></div>`).join('') : '<div class="empty">Nada este mes.</div>';
   abrirHoja(`<h3>${esc(k.nombre)}</h3>
-    <p class="lead">${esc(TIPOS_CUENTA[k.tipo])}${k.activa ? '' : ' · archivada'}</p>
+    <p class="lead">${esc([TIPOS_CUENTA[k.tipo], detalleCuenta(k)].filter(Boolean).join(' · '))}${k.activa ? '' : ' · archivada'}</p>
     ${credito ? `<div class="card" style="margin:0 0 12px">
       ${k.cupo ? `<div class="row"><span>Cupo</span><b class="num">${fmt(k.cupo)}</b></div>` : ''}
       <div class="row"><span>Usado</span><b class="num">${fmt(k.usado)}</b></div>
