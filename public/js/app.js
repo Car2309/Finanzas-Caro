@@ -378,6 +378,7 @@ const ACT = {
   nuevaCuenta: () => hojaFormCuenta(null),
   cuenta: (id) => hojaCuenta(+id),
   transferir: () => hojaTransferir(null),
+  ocultarInvitaCuentas: () => { localStorage.setItem('ocultarInvitaCuentas', '1'); pintarAvisoTarjeta(); },
   comision: (id) => hojaDetalleComision(+id),
   devolverComision: (id) => devolverComision(+id),
   vistaMovs(v) { S.vistaMovs = v; $('segGastos').classList.toggle('active', v === 'gastos'); $('segPapelera').classList.toggle('active', v === 'papelera'); pintarMovs(); },
@@ -801,9 +802,9 @@ function cargarMovs() {
   sel.value = actual;
   const selC = $('movCuenta'), actualC = selC.value;
   const ctas = S.cuentas || [];
-  selC.classList.toggle('hidden', !ctas.length);
   selC.innerHTML = '<option value="">Todas las cuentas</option>' + ctas.map((k) => `<option value="${k.id}">${esc(k.nombre)}</option>`).join('') + '<option value="0">Sin especificar</option>';
   selC.value = actualC;
+  pintarChipsCuenta();
   if (!S.movs.length) $('listaMovs').innerHTML = '<div class="sk" style="height:40px;margin:6px 0"></div>'.repeat(5);
   const mesPedido = S.mes;
   cargar('getGastos', { mesAbr: S.mes, incluirEliminados: true }, (r, _c, err) => {
@@ -869,6 +870,17 @@ function pintarMovs() {
 $('movBuscar').addEventListener('input', pintarMovs);
 $('movCategoria').addEventListener('change', pintarMovs);
 $('movCuenta').addEventListener('change', pintarMovs);
+// Filtro por cuenta como chips (el select oculto guarda el valor).
+function pintarChipsCuenta() {
+  const ctas = S.cuentas || [], sel = $('movCuenta').value;
+  $('movCuentaChips').classList.toggle('hidden', !ctas.length);
+  const chip = (v, txt) => `<button type="button" class="chip${sel === v ? ' active' : ''}" data-mcta="${v}">${esc(txt)}</button>`;
+  $('movCuentaChips').innerHTML = chip('', 'Todas') + ctas.filter((k) => k.activa).map((k) => chip(String(k.id), k.nombre)).join('') + chip('0', 'Sin especificar');
+}
+$('movCuentaChips').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-mcta]'); if (!b) return;
+  $('movCuenta').value = b.dataset.mcta; vibrar(8); pintarChipsCuenta(); pintarMovs();
+});
 
 // ---------------------------------------------------------------- PRESUPUESTO
 function anillo(pct, clase) {
@@ -1232,7 +1244,7 @@ function pintarGestion() {
   } else {
     $('gestionLista').innerHTML = g.plantillas.length ? g.plantillas.map((p) => `
       <div class="item" data-act="plantilla" data-arg="${p.id}"><div class="avatar">${avatarCat(p.categoria)}</div>
-        <div class="body"><div class="t">${esc(p.categoria)}</div><div class="d">${esc(p.frecuencia)}${p.partes > 1 ? ` · ${p.partes} partes` : ''}${p.diaPago ? ' · día ' + p.diaPago : ''}${p.hastaMes ? ' · hasta ' + esc(p.hastaMes) : ''}</div></div>
+        <div class="body"><div class="t">${esc(p.categoria)}</div><div class="d">${esc(p.frecuencia)}${p.partes > 1 ? ` · ${p.partes} partes` : ''}${p.diaPago ? ' · día ' + p.diaPago : ''}${p.cuenta ? ' · con ' + esc(p.cuenta) : ''}${p.hastaMes ? ' · hasta ' + esc(p.hastaMes) : ''}</div></div>
         <div class="amt num">${fmt(p.monto * p.partes)}${p.partes > 1 ? `<small>${p.partes} × ${fmt(p.monto)}</small>` : ''}</div></div>`).join('')
       : '<div class="empty">No hay pagos fijos programados.</div>';
   }
@@ -1281,6 +1293,7 @@ function hojaPlantilla(id) {
       <div class="field"><label>Frecuencia</label><select id="plF">${opcionesFrecuencia(p ? p.cadaMeses : 1)}</select></div>
       <div class="field"><label>Día de pago</label><input type="number" id="plD" min="1" max="31" inputmode="numeric" value="${p && p.diaPago ? p.diaPago : ''}" placeholder="1–31"></div>
     </div>
+    ${(S.cuentas || []).some((k) => k.activa) ? `<div class="field"><label>Se paga con</label><select id="plCta"><option value="">Cuenta principal / sin especificar</option>${(S.cuentas || []).filter((k) => k.activa).map((k) => `<option value="${k.id}"${p && p.cuentaId === k.id ? ' selected' : ''}>${esc(k.nombre)}</option>`).join('')}</select></div>` : ''}
     <div class="field"><label>${p ? 'Cuenta desde' : 'Primer mes'}</label><input type="month" id="plDesde" value="${p ? p.desdeMes : S.gestion.mesActual}"></div>
     <p class="hint">Si es cada varios meses, el primer mes marca en cuáles toca. Lo ya pagado no cambia.</p>
     <button class="btn" id="plOk">Guardar</button>
@@ -1290,6 +1303,7 @@ function hojaPlantilla(id) {
       if (!monto) { toast('Escribe un monto.', true); return; }
       const params = { id: p ? p.id : undefined, monto, partes: Number($('plP').value || 1), cadaMeses: Number($('plF').value), diaPago: $('plD').value || null, desdeMes: $('plDesde').value };
       if (!p) params.categoria = $('plC').value;
+      if ($('plCta')) params.cuentaId = $('plCta').value;
       if (await escribir($('plOk'), 'guardarPlantilla', params)) { S.gestion = null; cerrarHoja(); refrescar(); }
     });
     if (p) {
@@ -1773,24 +1787,34 @@ function cargarCuentas() {
     pintarCuentas(); pintarAvisoTarjeta();
   }, { persistir: true });
 }
+const COLORES_CUENTA = ['#6d28d9', '#be185d', '#b91c1c', '#c2410c', '#a16207', '#15803d', '#0f766e', '#1d4ed8', '#334155', '#111827'];
+const COLOR_TIPO = { credito: '#6d28d9', debito: '#0f766e', efectivo: '#15803d', otra: '#334155' };
+const colorDe = (k) => k.color || COLOR_TIPO[k.tipo] || '#334155';
+/** La cuenta dibujada como una tarjeta: banco, nombre, •••• dígitos y cupo o saldo. */
+function tarjetaVisual(k) {
+  const credito = k.tipo === 'credito';
+  let pie;
+  if (credito && k.cupo) {
+    const pct = Math.max(0, Math.min(100, Math.round((k.usado / k.cupo) * 100)));
+    pie = `<div class="tc-bar"><i class="${pct >= 90 ? 'bad' : pct >= 80 ? 'warn' : ''}" style="width:${pct}%"></i></div>
+      <div class="tc-pie"><span>Disponible <b class="num">${fmt(k.disponible)}</b></span><span>de ${fmt(k.cupo)}</span></div>`;
+  } else if (credito) pie = `<div class="tc-pie"><span>Deuda <b class="num">${fmt(k.usado)}</b></span></div>`;
+  else if (k.principal) pie = `<div class="tc-pie"><span>Su saldo es el "Te queda" de Inicio</span></div>`;
+  else if (k.saldo !== null) pie = `<div class="tc-pie"><span>Saldo <b class="num">${fmt(k.saldo)}</b></span></div>`;
+  else pie = '';
+  return `<div class="tc${k.activa ? '' : ' archivada'}" style="--tc:${colorDe(k)}">
+    <div class="tc-top"><span>${esc(k.banco || TIPOS_CUENTA[k.tipo])}</span><span class="tc-tag">${k.activa ? (k.principal ? 'Principal' : credito ? 'Crédito' : TIPOS_CUENTA[k.tipo]) : 'Archivada'}</span></div>
+    <div class="tc-nombre">${esc(k.nombre)}</div>
+    <div class="tc-num num">${k.ultimos ? '•••• ' + esc(k.ultimos) : '&nbsp;'}</div>
+    ${pie}</div>`;
+}
 function tarjetaCuenta(k) {
   const credito = k.tipo === 'credito';
-  let cuerpo = '';
-  if (credito && k.cupo) {
-    const pct = Math.min(100, Math.round((k.usado / k.cupo) * 100));
-    cuerpo += `<div class="com-bolsa"><div class="h"><span>Usado</span><b class="num">${fmt(k.usado)} / ${fmt(k.cupo)}</b></div>
-      <div class="bar"><i class="${pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : ''}" style="width:${Math.max(0, pct)}%"></i></div>
-      <div class="s">Disponible ${fmt(k.disponible)}</div></div>`;
-  } else if (credito) {
-    cuerpo += `<div class="row" style="padding:2px 0 8px"><span>Deuda</span><b class="num">${fmt(k.usado)}</b></div>`;
-  }
-  if (!credito && k.saldo !== null) cuerpo += `<div class="row" style="padding:2px 0 6px"><span>Saldo</span><b class="num big-saldo ${k.saldo < 0 ? 'neg' : ''}">${fmt(k.saldo)}</b></div>`;
-  cuerpo += `<div class="row" style="padding:2px 0"><span>Gastado este mes</span><b class="num">${fmt(k.cargosMes)}</b></div>`;
-  const fechas = [k.proximoCorte ? `Corte ${esc(k.proximoCorteTxt.slice(0, 5))}` : '', k.proximoPago ? `Pago ${esc(k.proximoPagoTxt.slice(0, 5))} (${cuandoTxt(k.diasParaPago)})` : ''].filter(Boolean).join(' · ');
-  return `<div class="card com-card${k.activa ? '' : ' archivada'}" data-act="cuenta" data-arg="${k.id}">
-    <div class="com-head"><div><div class="t">${esc(k.nombre)}</div><div class="d">${esc([TIPOS_CUENTA[k.tipo], detalleCuenta(k)].filter(Boolean).join(' · '))}${fechas ? ' · ' + fechas : ''}</div></div>
-      <span class="com-estado${k.activa ? ' activa' : ''}">${k.activa ? (k.principal ? 'Principal' : credito ? 'Crédito' : 'Activa') : 'Archivada'}</span></div>
-    ${cuerpo}</div>`;
+  const info = credito
+    ? [k.aPagar !== null ? `A pagar <b class="num">${fmt(k.aPagar)}</b>` : `Este mes <b class="num">${fmt(k.cargosMes)}</b>`,
+       k.proximoPago ? `pago ${esc(k.proximoPagoTxt.slice(0, 5))} (${cuandoTxt(k.diasParaPago)})` : ''].filter(Boolean).join(' · ')
+    : `Gastado este mes <b class="num">${fmt(k.cargosMes)}</b>`;
+  return `<div class="tc-wrap" data-act="cuenta" data-arg="${k.id}">${tarjetaVisual(k)}<div class="tc-info">${info}</div></div>`;
 }
 function pintarCuentas() {
   const lista = S.cuentas || [];
@@ -1800,10 +1824,27 @@ function pintarCuentas() {
     : '<div class="card"><div class="empty">Agrega tus tarjetas y cuentas para saber con qué pagaste cada gasto.</div><button class="btn" data-act="nuevaCuenta" style="margin-top:12px">Agregar cuenta o tarjeta</button></div>');
 }
 function pintarAvisoTarjeta() {
-  const prox = (S.cuentas || []).filter((k) => k.activa && k.tipo === 'credito' && k.diasParaPago !== null && k.diasParaPago <= 3)
+  if (S.cuentas && !S.cuentas.length) {
+    $('alertaTarjeta').innerHTML = localStorage.getItem('ocultarInvitaCuentas') ? '' : `<div class="card invita">
+      <div class="invita-t">${icono('card')}<b>Agrega tus tarjetas</b><button class="x" data-act="ocultarInvitaCuentas" aria-label="Cerrar">×</button></div>
+      <p>Controla el cupo de cada tarjeta, tus compras a cuotas y cuánto pagar en cada corte.</p>
+      <button class="btn" data-act="nuevaCuenta">Agregar tarjeta o cuenta</button></div>`;
+    return;
+  }
+  const activas = (S.cuentas || []).filter((k) => k.activa && k.tipo === 'credito');
+  const prox = activas.filter((k) => k.diasParaPago !== null && k.diasParaPago <= 3 && (k.aPagar === null || k.aPagar > 0))
     .sort((a, b) => a.diasParaPago - b.diasParaPago);
-  $('alertaTarjeta').innerHTML = prox.length
-    ? `<div class="alert${prox[0].diasParaPago === 0 ? ' bad' : ''}" data-act="abrirPagina" data-arg="cuentas">${icono('card')}<span class="grow">Pagas tu ${esc(prox[0].nombre)} ${cuandoTxt(prox[0].diasParaPago)}${prox.length > 1 ? ` (+${prox.length - 1})` : ''}</span>${icono('right')}</div>` : '';
+  const alto = activas.filter((k) => k.cupo && k.usado >= k.cupo * 0.8).sort((a, b) => b.usado / b.cupo - a.usado / a.cupo);
+  let html = '';
+  if (prox.length) {
+    const k = prox[0];
+    html += `<div class="alert${k.diasParaPago === 0 ? ' bad' : ''}" data-act="cuenta" data-arg="${k.id}">${icono('card')}<span class="grow">Pagas tu ${esc(k.nombre)} ${cuandoTxt(k.diasParaPago)}${k.aPagar ? ': ' + fmt(k.aPagar) : ''}${prox.length > 1 ? ` (+${prox.length - 1})` : ''}</span>${icono('right')}</div>`;
+  }
+  if (alto.length) {
+    const k = alto[0];
+    html += `<div class="alert${k.usado >= k.cupo * 0.95 ? ' bad' : ''}" data-act="cuenta" data-arg="${k.id}">${icono('card')}<span class="grow">Tu ${esc(k.nombre)} va en ${Math.round((k.usado / k.cupo) * 100)}% del cupo · quedan ${fmt(Math.max(0, k.disponible))}</span>${icono('right')}</div>`;
+  }
+  $('alertaTarjeta').innerHTML = html;
 }
 function hojaFormCuenta(k) {
   let tipo = k ? k.tipo : 'credito';
@@ -1813,6 +1854,7 @@ function hojaFormCuenta(k) {
       <div class="field"><label>Banco</label><input type="text" id="ctBanco" placeholder="Ej. Bancolombia" autocomplete="off" value="${k ? esc(k.banco || '') : ''}"></div>
       <div class="field"><label>Últimos dígitos</label><input type="text" id="ctUltimos" inputmode="numeric" maxlength="4" placeholder="1234" autocomplete="off" value="${k ? esc(k.ultimos || '') : ''}"></div>
     </div>
+    <div class="field"><label>Color</label><div class="swatches" id="ctColores">${COLORES_CUENTA.map((c) => `<button type="button" class="sw${(k ? colorDe(k) : COLOR_TIPO.credito) === c ? ' active' : ''}" data-color="${c}" style="background:${c}" aria-label="Color"></button>`).join('')}</div></div>
     <div class="field"><label>Tipo</label><select id="ctTipo">${Object.entries(TIPOS_CUENTA).map(([v, n]) => `<option value="${v}"${v === tipo ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
     <div id="ctCredito">
       <div class="two">
@@ -1837,12 +1879,20 @@ function hojaFormCuenta(k) {
       if ($('ctSaldoBox')) $('ctSaldoBox').classList.toggle('hidden', $('ctPpal').checked);
     };
     $('ctPpal').addEventListener('change', verCredito);
+    let color = k ? colorDe(k) : COLOR_TIPO.credito, colorElegido = !!(k && k.color);
+    const pintarColores = () => $('ctColores').querySelectorAll('[data-color]').forEach((b) => b.classList.toggle('active', b.dataset.color === color));
+    $('ctColores').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-color]'); if (!b) return;
+      color = b.dataset.color; colorElegido = true; vibrar(8); pintarColores();
+    });
+    // Sin color elegido, el color sigue al tipo.
+    $('ctTipo').addEventListener('change', () => { if (!colorElegido) { color = COLOR_TIPO[$('ctTipo').value]; pintarColores(); } });
     verCredito();
     $('ctTipo').addEventListener('change', verCredito);
     if (!k) setTimeout(() => $('ctNombre').focus(), 250);
     $('ctOk').addEventListener('click', async () => {
       const params = { id: k ? k.id : undefined, nombre: $('ctNombre').value.trim(), tipo: $('ctTipo').value,
-        banco: $('ctBanco').value.trim(), ultimos: $('ctUltimos').value.trim(),
+        banco: $('ctBanco').value.trim(), ultimos: $('ctUltimos').value.trim(), color: colorElegido || !k ? color : '',
         cupo: soloDigitos($('ctCupo').value), diaCorte: $('ctCorte').value, diaPago: $('ctPago').value, principal: $('ctPpal').checked };
       const cr = params.tipo === 'credito';
       params.saldoInicial = cr ? soloDigitos($('ctUsado').value) : $('ctSaldo') ? soloDigitos($('ctSaldo').value) : '';
@@ -1873,8 +1923,20 @@ async function hojaCuenta(id) {
     <div class="item"><div class="avatar">${avatarCat(g.categoria)}</div>
       <div class="body"><div class="t">${esc(g.descripcion || g.categoria)}${g.cuota ? `<span class="tag gold">${g.cuota}/${g.cuotas}</span>` : ''}</div><div class="d">${esc(g.fecha)} · ${esc(g.categoria)}</div></div>
       <div class="amt num">${fmt(g.monto)}</div></div>`).join('') : '<div class="empty">Nada este mes.</div>';
-  abrirHoja(`<h3>${esc(k.nombre)}</h3>
-    <p class="lead">${esc([TIPOS_CUENTA[k.tipo], detalleCuenta(k)].filter(Boolean).join(' · '))}${k.activa ? '' : ' · archivada'}</p>
+  const MESES_C = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+  const maxMes = Math.max(1, ...t.cuotasPorMes.map((x) => x.total));
+  const lineaCuotas = t.cuotasPorMes.length ? `<div class="card-title" style="margin-top:16px"><h2>Cuotas que vienen</h2></div>
+    <div class="card" style="margin:0 0 6px">${t.cuotasPorMes.map((x) => `<div class="hbar"><span>${MESES_C[Number(x.mes.slice(5)) - 1]}${x.mes.slice(0, 4) !== hoyISO().slice(0, 4) ? ' ' + x.mes.slice(2, 4) : ''}</span>
+      <div class="bar"><i style="width:${Math.round((x.total / maxMes) * 100)}%"></i></div><b class="num">${fmt(x.total)}</b></div>`).join('')}
+    <p class="hint" style="margin:8px 0 0">Lo que ya tienes comprometido en cuotas cada mes.</p></div>` : '';
+  const porCat = {};
+  t.movimientosMes.filter((g) => g.monto > 0).forEach((g) => { porCat[g.categoria] = (porCat[g.categoria] || 0) + g.monto; });
+  const cats = Object.entries(porCat).sort((a, b) => b[1] - a[1]);
+  const totalCat = cats.reduce((s, x) => s + x[1], 0);
+  const resumenCat = cats.length > 1 ? `<div class="card-title" style="margin-top:16px"><h2>En qué se fue este mes</h2></div>
+    <div class="card" style="margin:0 0 6px">${cats.slice(0, 5).map(([n, v]) => `<div class="hbar"><span>${esc(n)}</span>
+      <div class="bar"><i style="width:${Math.round((v / totalCat) * 100)}%"></i></div><b class="num">${Math.round((v / totalCat) * 100)}%</b></div>`).join('')}</div>` : '';
+  abrirHoja(`<div style="margin:4px 0 14px">${tarjetaVisual(k)}</div>
     ${k.principal ? `<p class="hint" style="margin:0 0 12px">Es tu cuenta principal: su saldo es el "Te queda" de Inicio. Lo que pagues con ella o sin decir cuenta lo baja; lo que pagues con tarjeta solo gasta cupo hasta que pagues la tarjeta.</p>` : ''}
     ${!credito && k.saldo !== null ? `<div class="card" style="margin:0 0 12px">
       <div class="row"><span>Saldo</span><b class="num ${k.saldo < 0 ? 'neg' : ''}" style="font-size:20px">${fmt(k.saldo)}</b></div>
@@ -1893,15 +1955,19 @@ async function hojaCuenta(id) {
       ${k.cupo ? `<div class="row"><span>Cupo</span><b class="num">${fmt(k.cupo)}</b></div>` : ''}
       <div class="row"><span>Usado</span><b class="num">${fmt(k.usado)}</b></div>
       ${k.cupo ? `<div class="row"><span>Disponible</span><b class="num ${k.disponible < 0 ? 'neg' : 'pos'}">${fmt(k.disponible)}</b></div>` : ''}
-      <div class="row"><span>Cargos de este mes</span><b class="num">${fmt(k.cargosMes)}</b></div>
+      ${k.aPagar !== null ? `<div class="row"><span>A pagar del corte ${esc(k.ultimoCorteTxt.slice(0, 5))}</span><b class="num" style="font-size:18px">${fmt(k.aPagar)}</b></div>
+      ${k.facturado !== k.aPagar ? `<div class="row"><span>Facturado en ese corte</span><b class="num">${fmt(k.facturado)}</b></div>` : ''}
+      <div class="row"><span>Desde el corte (va al próximo)</span><b class="num">${fmt(k.enCurso)}</b></div>` : `<div class="row"><span>Cargos de este mes</span><b class="num">${fmt(k.cargosMes)}</b></div>`}
       ${k.proximoCorte ? `<div class="row"><span>Próximo corte</span><b>${esc(k.proximoCorteTxt)}</b></div>` : ''}
       ${k.proximoPago ? `<div class="row"><span>Próximo pago</span><b>${esc(k.proximoPagoTxt)} (${cuandoTxt(k.diasParaPago)})</b></div>` : ''}
     </div>
     <button class="btn" id="tjPagar">Registrar pago</button>
+    ${lineaCuotas}
     <div class="card-title" style="margin-top:16px"><h2>Cuotas pendientes</h2></div><div class="card menu" style="margin:0 0 6px">${compras}</div>
     ${pendientes.length ? '<p class="hint">Toca una compra para quitar sus cuotas futuras o borrarla.</p>' : ''}
     <div class="card-title" style="margin-top:10px"><h2>Pagos</h2></div><div class="card menu" style="margin:0 0 6px">${pagos}</div>
     ${t.pagos.length ? '<p class="hint">Toca un pago para eliminarlo.</p>' : ''}` : k.saldo !== null ? '' : `<div class="card" style="margin:0 0 12px"><div class="row"><span>Gastado este mes</span><b class="num">${fmt(k.cargosMes)}</b></div></div>`}
+    ${resumenCat}
     <div class="card-title" style="margin-top:10px"><h2>Este mes</h2></div><div class="card menu" style="margin:0 0 12px">${movs}</div>
     <button class="btn ghost" id="tjEditar">Editar</button>
     <button class="btn ${k.activa ? 'danger' : 'ghost'}" id="tjArchivar">${k.activa ? 'Archivar' : 'Volver a activar'}</button>`, (h) => {
@@ -1939,7 +2005,8 @@ async function hojaCuenta(id) {
 }
 function hojaPagoTarjeta(k) {
   abrirHoja(`<h3>Pago a ${esc(k.nombre)}</h3>
-    <div class="amount"><span>$</span><input id="ptMonto" data-monto inputmode="numeric" placeholder="0" value="${k.cargosMes > 0 ? miles(k.cargosMes) : ''}"></div>
+    <div class="amount"><span>$</span><input id="ptMonto" data-monto inputmode="numeric" placeholder="0" value="${(k.aPagar ?? k.cargosMes) > 0 ? miles(k.aPagar ?? k.cargosMes) : ''}"></div>
+    ${k.aPagar !== null ? `<p class="hint" style="text-align:center;margin-top:-6px">Sugerido: lo del corte ${esc(k.ultimoCorteTxt.slice(0, 5))}. Deuda total ${fmt(k.usado)}.</p>` : ''}
     ${selectorDinero('ptOrigen', 'Sale de', (cuentasDinero().find((x) => x.principal) || {}).id)}
     <div class="field"><label>Fecha</label><input type="date" id="ptFecha" value="${hoyISO()}"></div>
     <div class="field"><label>Nota</label><input type="text" id="ptNota" placeholder="Opcional" autocomplete="off"></div>

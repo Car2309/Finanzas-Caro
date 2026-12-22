@@ -74,8 +74,35 @@ export async function leerCuenta(c: Ctx, p: P): Promise<CuentaElegida | null | u
   if (vacio(porId) && vacio(porNombre)) return null;
   const r = !vacio(porId)
     ? await c.db.prepare('SELECT id, tipo, nombre FROM cuentas WHERE id = ?1 AND activa = 1').bind(entero(porId)).first<CuentaElegida>()
-    : await c.db.prepare('SELECT id, tipo, nombre FROM cuentas WHERE nombre = ?1 AND activa = 1').bind(texto(porNombre, 60)).first<CuentaElegida>();
+    : (await c.db.prepare('SELECT id, tipo, nombre FROM cuentas WHERE nombre = ?1 AND activa = 1').bind(texto(porNombre, 60)).first<CuentaElegida>())
+      ?? (await cuentaEnTexto(c, String(porNombre))) ?? undefined;
   return r ?? fallo('Esa cuenta o tarjeta ya no existe. Recarga la página.');
+}
+
+const sinTildes = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+/**
+ * Busca una cuenta mencionada en un texto (SMS del banco, frase del Atajo): por sus últimos dígitos
+ * ("*1234", "terminada en 1234", "1234") o por su nombre completo. Devuelve null si no hay una sola.
+ */
+export async function cuentaEnTexto(c: Ctx, txt: string): Promise<(CuentaElegida & { coincide: string }) | null> {
+  const t = sinTildes(txt || '');
+  if (!t.trim()) return null;
+  const { results } = await c.db
+    .prepare('SELECT id, tipo, nombre, ultimos FROM cuentas WHERE activa = 1')
+    .all<CuentaElegida & { ultimos: string | null }>();
+  const hallados: (CuentaElegida & { coincide: string })[] = [];
+  for (const k of results) {
+    if (k.ultimos) {
+      // Los dígitos solos no pueden ser parte de un monto ("$1.234" no es la tarjeta *234).
+      const m = t.match(new RegExp(`(?:[*•x#]|\\b(?:terminada en|termina en|final|tarjeta|tc|td|cuenta|cta)\\s*)\\s?${k.ultimos}(?![\\d.,])|(?<![\\d.,$])\\b${k.ultimos}\\b(?![.,]?\\d)`));
+      if (m) { hallados.push({ id: k.id, tipo: k.tipo, nombre: k.nombre, coincide: m[0] }); continue; }
+    }
+    const n = sinTildes(k.nombre);
+    const m = t.match(new RegExp(`(?:\\b(?:con|en|por)\\s+(?:la\\s+|el\\s+|mi\\s+)?)?\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`));
+    if (m) hallados.push({ id: k.id, tipo: k.tipo, nombre: k.nombre, coincide: m[0] });
+  }
+  return hallados.length === 1 ? hallados[0] : null;
 }
 
 /** Cuenta de dinero (no crédito) para ingresos, transferencias y origen de pagos. undefined = no se mandó. */
@@ -166,7 +193,7 @@ async function conTry(fn: () => Promise<Ok | Fallo>): Promise<Ok | Fallo> {
 }
 
 interface FilaCuenta {
-  id: number; nombre: string; banco: string | null; ultimos: string | null; tipo: TipoCuenta; cupo: number | null; dia_corte: number | null; dia_pago: number | null;
+  id: number; nombre: string; banco: string | null; ultimos: string | null; color: string | null; tipo: TipoCuenta; cupo: number | null; dia_corte: number | null; dia_pago: number | null;
   saldo_inicial: number; activa: number; principal: number; saldo_fecha: string | null; saldo_en: string | null; cargos: number; cargos_com: number; pagos: number; cargos_mes: number;
 }
 
@@ -231,13 +258,60 @@ async function saldosCuentas(c: Ctx): Promise<Map<number, number>> {
   return out;
 }
 
-function formaCuenta(c: Ctx, k: FilaCuenta, saldos?: Map<number, number>) {
+interface EstadoCorte { aPagar: number; facturado: number; pagadoDesdeCorte: number; enCurso: number; ultimoCorte: string }
+
+/** Último corte (hoy o antes) y el anterior a ese. */
+function cortesDe(hoy: string, dia: number): [string, string] {
+  let ultimo = ajustarDia(hoy.slice(0, 7), dia);
+  if (ultimo > hoy) ultimo = ajustarDia(fechaMasMeses(hoy.slice(0, 7) + '-01', -1).slice(0, 7), dia);
+  const anterior = ajustarDia(fechaMasMeses(ultimo.slice(0, 7) + '-01', -1).slice(0, 7), dia);
+  return [ultimo, anterior];
+}
+
+/**
+ * Lo que toca pagar de cada tarjeta: lo cargado entre el corte anterior y el último corte
+ * (incluye la cuota de las compras a cuotas que cayó en ese periodo) menos lo pagado después del corte.
+ */
+async function estadosCorte(c: Ctx, filas: FilaCuenta[]): Promise<Map<number, EstadoCorte>> {
+  const tarjetas = filas.filter((k) => k.tipo === 'credito' && k.dia_corte);
+  const out = new Map<number, EstadoCorte>();
+  if (!tarjetas.length) return out;
+  const stmts = tarjetas.flatMap((k) => {
+    const [ultimo, anterior] = cortesDe(c.hoy, k.dia_corte!);
+    const cargos = (desde: string, hasta: string) =>
+      c.db
+        .prepare(
+          `SELECT (SELECT COALESCE(SUM(monto), 0) FROM gastos WHERE cuenta_id = ?1 AND eliminado_en IS NULL AND fecha > ?2 AND fecha <= ?3)
+                + (SELECT COALESCE(SUM(g.monto), 0) FROM gastos_comision g JOIN comisiones m ON m.id = g.comision_id
+                    WHERE g.cuenta_id = ?1 AND g.eliminado_en IS NULL AND m.eliminado_en IS NULL AND g.fecha > ?2 AND g.fecha <= ?3) AS v`,
+        )
+        .bind(k.id, desde, hasta);
+    return [
+      cargos(anterior, ultimo),
+      cargos(ultimo, c.hoy),
+      c.db.prepare('SELECT COALESCE(SUM(monto), 0) AS v FROM pagos_tarjeta WHERE cuenta_id = ?1 AND eliminado_en IS NULL AND fecha > ?2').bind(k.id, ultimo),
+    ];
+  });
+  const res = await c.db.batch(stmts);
+  tarjetas.forEach((k, i) => {
+    const v = (j: number) => Number((res[i * 3 + j].results[0] as { v: number }).v) || 0;
+    const facturado = v(0), enCurso = v(1), pagado = v(2);
+    out.set(k.id, { facturado, enCurso, pagadoDesdeCorte: pagado, aPagar: Math.max(0, facturado - pagado), ultimoCorte: cortesDe(c.hoy, k.dia_corte!)[0] });
+  });
+  return out;
+}
+
+function formaCuenta(c: Ctx, k: FilaCuenta, saldos?: Map<number, number>, cortes?: Map<number, EstadoCorte>) {
+  const corte = cortes?.get(k.id);
   const credito = k.tipo === 'credito';
   const usado = credito ? k.saldo_inicial + k.cargos + k.cargos_com - k.pagos : null;
   const proximoCorte = credito && k.dia_corte ? proximaFecha(c.hoy, k.dia_corte) : null;
   const proximoPago = credito && k.dia_pago ? proximaFecha(c.hoy, k.dia_pago) : null;
   return {
-    id: k.id, nombre: k.nombre, banco: k.banco || '', ultimos: k.ultimos || '', tipo: k.tipo, activa: !!k.activa,
+    id: k.id, nombre: k.nombre, banco: k.banco || '', ultimos: k.ultimos || '', color: k.color || '', tipo: k.tipo, activa: !!k.activa,
+    // Del último corte: lo que toca pagar (null si la tarjeta no tiene día de corte).
+    aPagar: corte ? corte.aPagar : null, facturado: corte ? corte.facturado : null, enCurso: corte ? corte.enCurso : null,
+    ultimoCorteTxt: corte ? formatoFecha(corte.ultimoCorte) : '',
     principal: !!k.principal,
     // La principal no tiene saldo propio: es el "Te queda" de Inicio (getResumenMes.principal).
     saldo: !credito && !k.principal && k.saldo_fecha ? (saldos?.get(k.id) ?? k.saldo_inicial) : null,
@@ -254,7 +328,8 @@ function formaCuenta(c: Ctx, k: FilaCuenta, saldos?: Map<number, number>) {
 
 export async function getCuentas(c: Ctx) {
   const [r, saldos] = await Promise.all([sqlCuentas(c, '1 = 1').all<FilaCuenta>(), saldosCuentas(c)]);
-  return { cuentas: r.results.map((k) => formaCuenta(c, k, saldos)) };
+  const cortes = await estadosCorte(c, r.results);
+  return { cuentas: r.results.map((k) => formaCuenta(c, k, saldos, cortes)) };
 }
 
 async function getTarjeta(c: Ctx, idIn: unknown) {
@@ -263,7 +338,8 @@ async function getTarjeta(c: Ctx, idIn: unknown) {
   if (!k) return { error: 'No encontré esa cuenta.' };
   const mes = mesDe(c.hoy);
   const saldos = await saldosCuentas(c);
-  const [cuotas, pagos, movs, transf] = await c.db.batch([
+  const cortes = await estadosCorte(c, [k]);
+  const [cuotas, pagos, movs, transf, porMes] = await c.db.batch([
     c.db
       .prepare(
         `SELECT cc.id, cc.fecha, cc.descripcion, cc.cuotas, cc.valor_cuota, cc.monto_total, cat.nombre AS categoria,
@@ -298,10 +374,19 @@ async function getTarjeta(c: Ctx, idIn: unknown) {
           WHERE (t.origen_id = ?1 OR t.destino_id = ?1) AND t.eliminado_en IS NULL ORDER BY t.fecha DESC, t.id DESC LIMIT 30`,
       )
       .bind(id),
+    // Cuotas que faltan, por mes (para la línea de tiempo).
+    c.db
+      .prepare(
+        `SELECT substr(fecha, 1, 7) AS mes, SUM(monto) AS total, COUNT(*) AS n FROM gastos
+          WHERE cuenta_id = ?1 AND compra_id IS NOT NULL AND eliminado_en IS NULL AND fecha > ?2
+          GROUP BY mes ORDER BY mes LIMIT 12`,
+      )
+      .bind(id, c.hoy),
   ]);
   type FC = { id: number; fecha: string; descripcion: string; cuotas: number; valor_cuota: number; monto_total: number; categoria: string; cobradas: number; falta: number; proxima: string | null };
   return {
-    cuenta: formaCuenta(c, k, saldos),
+    cuenta: formaCuenta(c, k, saldos, cortes),
+    cuotasPorMes: porMes.results as { mes: string; total: number; n: number }[],
     compras: (cuotas.results as unknown as FC[]).map((x) => ({
       id: x.id, fecha: formatoFecha(x.fecha), descripcion: x.descripcion, categoria: x.categoria, cuotas: x.cuotas,
       valorCuota: x.valor_cuota, montoTotal: x.monto_total, cobradas: x.cobradas, falta: x.falta,
@@ -344,6 +429,7 @@ async function guardarCuenta(c: Ctx, p: P): Promise<Ok | Fallo> {
     if (isNaN(saldo)) return fallo('El saldo no es válido.');
   }
   const quierePrincipal = !credito && (p.principal === true || p.principal === 'true' || p.principal === 1);
+  const color = /^#[0-9a-f]{6}$/i.test(String(p.color ?? '')) ? String(p.color).toLowerCase() : null;
   const ahora = ahoraISO();
   const repetida = await c.db.prepare('SELECT id FROM cuentas WHERE nombre = ?1 AND id IS NOT ?2').bind(nombre, vacio(p.id) ? null : entero(p.id)).first();
   if (repetida) return fallo('Ya tienes una cuenta con ese nombre.');
@@ -356,14 +442,14 @@ async function guardarCuenta(c: Ctx, p: P): Promise<Ok | Fallo> {
     const r = await c.db
       .prepare(
         // Crédito: saldo_inicial = lo ya usado. Otras: el saldo solo se fija al crearla o con "ajustar saldo".
-        `UPDATE cuentas SET nombre = ?2, tipo = ?3, cupo = ?4, dia_corte = ?5, dia_pago = ?6, banco = ?8, ultimos = ?9,
+        `UPDATE cuentas SET nombre = ?2, tipo = ?3, cupo = ?4, dia_corte = ?5, dia_pago = ?6, banco = ?8, ultimos = ?9, color = COALESCE(?12, color),
            saldo_inicial = CASE WHEN ?3 = 'credito' OR saldo_fecha IS NULL THEN ?7 ELSE saldo_inicial END,
            saldo_fecha = CASE WHEN ?3 = 'credito' THEN NULL ELSE COALESCE(saldo_fecha, ?10) END,
            saldo_en = CASE WHEN ?3 = 'credito' THEN NULL ELSE COALESCE(saldo_en, ?11) END,
            principal = CASE WHEN ?3 = 'credito' THEN 0 ELSE principal END
          WHERE id = ?1`,
       )
-      .bind(id, nombre, tipo, cupo, corte, pagoDia, saldo, banco, ultimos, c.hoy, ahora)
+      .bind(id, nombre, tipo, cupo, corte, pagoDia, saldo, banco, ultimos, c.hoy, ahora, color)
       .run();
     if (!r.meta.changes) return fallo('No encontré esa cuenta.');
     await fijarPrincipal(c, id, quierePrincipal);
@@ -371,10 +457,10 @@ async function guardarCuenta(c: Ctx, p: P): Promise<Ok | Fallo> {
   }
   const r = await c.db
     .prepare(
-      `INSERT INTO cuentas (nombre, tipo, cupo, dia_corte, dia_pago, saldo_inicial, banco, ultimos, saldo_fecha, saldo_en, orden)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, (SELECT COALESCE(MAX(orden), 0) + 1 FROM cuentas)) RETURNING id`,
+      `INSERT INTO cuentas (nombre, tipo, cupo, dia_corte, dia_pago, saldo_inicial, banco, ultimos, saldo_fecha, saldo_en, color, orden)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, (SELECT COALESCE(MAX(orden), 0) + 1 FROM cuentas)) RETURNING id`,
     )
-    .bind(nombre, tipo, cupo, corte, pagoDia, saldo, banco, ultimos, credito ? null : c.hoy, credito ? null : ahora)
+    .bind(nombre, tipo, cupo, corte, pagoDia, saldo, banco, ultimos, credito ? null : c.hoy, credito ? null : ahora, color)
     .first<{ id: number }>();
   if (r) await fijarPrincipal(c, r.id, quierePrincipal);
   return { ok: true, mensaje: 'Cuenta creada ✅', id: r?.id };

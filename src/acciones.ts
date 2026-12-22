@@ -7,7 +7,7 @@ import {
   abrDeMes, MESES_FUTUROS, VENTANA_MESES, fechaValida, formatoFecha, mesDe, mesValido, resolverMes, sumarMeses, ventana,
 } from './fechas';
 import { ACCIONES_COMISIONES_QUE_ESCRIBEN, accionComision } from './comisiones';
-import { ACCIONES_CUENTAS_QUE_ESCRIBEN, accionCuenta, crearCompraCuotas, leerCuenta, leerCuentaDinero } from './cuentas';
+import { ACCIONES_CUENTAS_QUE_ESCRIBEN, accionCuenta, crearCompraCuotas, cuentaEnTexto, leerCuenta, leerCuentaDinero } from './cuentas';
 import { borrarSuscripcion, getAvisos, getResumenAtajo, guardarAviso, guardarSuscripcion, probarNotificacion } from './avisos';
 
 export interface Ctx {
@@ -369,9 +369,14 @@ async function registrarGasto(c: Ctx, datos: P): Promise<Ok | Fallo> {
   let descripcion = texto(datos.descripcion);
   if (reembolso) descripcion = '(Reembolso) ' + descripcion;
 
-  // Con qué se pagó (opcional) y compras a cuotas (solo tarjeta de crédito).
-  const cuenta = await leerCuenta(c, datos);
+  // Con qué se pagó (opcional) y compras a cuotas (solo tarjeta de crédito). Si no se dijo, se busca
+  // la tarjeta en el texto (SMS del banco: "compra con T.Cred *1234").
+  let cuenta = await leerCuenta(c, datos);
   if (cuenta && 'ok' in cuenta) return cuenta;
+  if (cuenta === undefined) {
+    const enTexto = await cuentaEnTexto(c, [comercio, datos.descripcion, datos.texto].filter(Boolean).join(' '));
+    if (enTexto) cuenta = enTexto;
+  }
   const cuotas = datos.cuotas == null || datos.cuotas === '' ? 1 : entero(datos.cuotas);
   if (isNaN(cuotas) || cuotas < 1) return fallo('El número de cuotas no es válido.');
   if (cuotas > 1) {
@@ -405,7 +410,13 @@ async function gastoRapido(c: Ctx, entrada: unknown): Promise<Ok | Fallo> {
   if (m[2]) valor *= 1000;
   if (!valor || valor <= 0) return fallo('El monto no es válido.');
   const ini = m.index ?? 0;
-  const resto = (frase.slice(0, ini) + ' ' + frase.slice(ini + m[0].length)).replace(/\s+/g, ' ').trim();
+  let resto = (frase.slice(0, ini) + ' ' + frase.slice(ini + m[0].length)).replace(/\s+/g, ' ').trim();
+  // Con qué pagó, si lo dijo: "25000 almuerzo con Visa", "25000 almuerzo *1234".
+  const cuentaFrase = await cuentaEnTexto(c, resto);
+  if (cuentaFrase) {
+    const sin = sinTildes(resto).indexOf(cuentaFrase.coincide);
+    if (sin >= 0) resto = (resto.slice(0, sin) + ' ' + resto.slice(sin + cuentaFrase.coincide.length)).replace(/\s+/g, ' ').trim();
+  }
   const restoN = sinTildes(resto);
   const palabras = restoN.split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 3);
 
@@ -441,9 +452,9 @@ async function gastoRapido(c: Ctx, entrada: unknown): Promise<Ok | Fallo> {
   if (!mejor) return fallo('No reconocí la categoría. Escribe por ejemplo: 25000 mercado');
 
   const descripcion = resto ? resto[0].toUpperCase() + resto.slice(1) : '';
-  const r = await registrarGasto(c, { monto: valor, categoria: mejor.nombre, descripcion });
+  const r = await registrarGasto(c, { monto: valor, categoria: mejor.nombre, descripcion, cuentaId: cuentaFrase ? cuentaFrase.id : undefined });
   if (!r.ok) return r;
-  return { ...r, mensaje: `✅ $${valor.toLocaleString('es-CO')} en ${mejor.nombre}` };
+  return { ...r, mensaje: `✅ $${valor.toLocaleString('es-CO')} en ${mejor.nombre}` + (cuentaFrase ? ` · ${cuentaFrase.nombre}` : '') };
 }
 
 /** Lista de gastos de un mes (por defecto el actual), con id para editar/borrar. */
@@ -622,8 +633,12 @@ async function marcarFijoPagado(c: Ctx, fila: unknown, montoIn: unknown, fechaSt
   // Un solo batch = una transacción: el gasto y la marca quedan juntos o no queda ninguno.
   await c.db.batch([
     c.db
-      .prepare("INSERT INTO gastos (fecha, categoria_id, descripcion, monto, origen) VALUES (?1, ?2, ?3, ?4, 'fijo')")
-      .bind(fecha, f.categoria_id, descripcion, m),
+      .prepare(
+        `INSERT INTO gastos (fecha, categoria_id, descripcion, monto, origen, cuenta_id)
+         VALUES (?1, ?2, ?3, ?4, 'fijo', (SELECT p.cuenta_id FROM fijos f JOIN plantillas_fijos p ON p.id = f.plantilla_id
+                                            JOIN cuentas k ON k.id = p.cuenta_id AND k.activa = 1 WHERE f.id = ?5))`,
+      )
+      .bind(fecha, f.categoria_id, descripcion, m, f.id),
     c.db
       .prepare('UPDATE fijos SET pagado = 1, monto_pagado = ?2, fecha_pago = ?3, gasto_id = last_insert_rowid() WHERE id = ?1')
       .bind(f.id, m, fecha),
@@ -990,13 +1005,14 @@ async function getGestion(c: Ctx) {
     filasPresupuesto(c, actual),
     c.db
       .prepare(
-        `SELECT p.id, p.categoria_id, c.nombre AS categoria, p.monto, p.partes, p.dia_pago, p.cada_meses, p.desde_mes, p.hasta_mes
-           FROM plantillas_fijos p JOIN categorias c ON c.id = p.categoria_id
+        `SELECT p.id, p.categoria_id, c.nombre AS categoria, p.monto, p.partes, p.dia_pago, p.cada_meses, p.desde_mes, p.hasta_mes,
+                p.cuenta_id, k.nombre AS cuenta
+           FROM plantillas_fijos p JOIN categorias c ON c.id = p.categoria_id LEFT JOIN cuentas k ON k.id = p.cuenta_id
           WHERE p.hasta_mes IS NULL OR p.hasta_mes >= ?1
           ORDER BY p.orden, p.id`,
       )
       .bind(actual)
-      .all<{ id: number; categoria_id: number; categoria: string; monto: number; partes: number; dia_pago: number | null; cada_meses: number; desde_mes: string; hasta_mes: string | null }>(),
+      .all<{ id: number; categoria_id: number; categoria: string; monto: number; partes: number; dia_pago: number | null; cada_meses: number; desde_mes: string; hasta_mes: string | null; cuenta_id: number | null; cuenta: string | null }>(),
     c.db
       .prepare('SELECT id, concepto, monto, desde_mes, hasta_mes FROM ingresos_recurrentes WHERE hasta_mes IS NULL OR hasta_mes >= ?1 ORDER BY desde_mes, id')
       .bind(actual)
@@ -1018,7 +1034,7 @@ async function getGestion(c: Ctx) {
     plantillas: plan.results.map((p) => ({
       id: p.id, categoria: p.categoria, monto: p.monto, partes: p.partes, diaPago: p.dia_pago,
       cadaMeses: p.cada_meses, frecuencia: FRECUENCIAS[p.cada_meses] ?? `Cada ${p.cada_meses} meses`,
-      desdeMes: p.desde_mes, hastaMes: p.hasta_mes,
+      desdeMes: p.desde_mes, hastaMes: p.hasta_mes, cuentaId: p.cuenta_id, cuenta: p.cuenta,
     })),
     ingresos: ing.results.map((r) => ({ id: r.id, concepto: r.concepto, monto: r.monto, desdeMes: r.desde_mes, hastaMes: r.hasta_mes })),
   };
@@ -1092,6 +1108,9 @@ async function guardarPlantilla(c: Ctx, p: P): Promise<Ok | Fallo> {
   const actual = mesActual(c);
   const desdeMes = p.desdeMes === undefined || p.desdeMes === '' ? actual : p.desdeMes;
   if (!mesValido(desdeMes)) return fallo('El mes no es válido (usa AAAA-MM).');
+  // Con qué se paga (opcional). undefined = no cambiar.
+  const cuenta = p.cuentaId === undefined ? undefined : await leerCuenta(c, { cuentaId: p.cuentaId });
+  if (cuenta && 'ok' in cuenta) return cuenta;
 
   let id: number;
   if (p.id === undefined || p.id === null || p.id === '') {
@@ -1099,17 +1118,20 @@ async function guardarPlantilla(c: Ctx, p: P): Promise<Ok | Fallo> {
     if (catId === null) return fallo('Elige una categoría.');
     const r = await c.db
       .prepare(
-        `INSERT INTO plantillas_fijos (categoria_id, monto, partes, dia_pago, cada_meses, desde_mes, orden)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT COALESCE(MAX(orden), 0) + 1 FROM plantillas_fijos)) RETURNING id`,
+        `INSERT INTO plantillas_fijos (categoria_id, monto, partes, dia_pago, cada_meses, desde_mes, cuenta_id, orden)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT COALESCE(MAX(orden), 0) + 1 FROM plantillas_fijos)) RETURNING id`,
       )
-      .bind(catId, m, partes, dia, cada, desdeMes)
+      .bind(catId, m, partes, dia, cada, desdeMes, cuenta ? cuenta.id : null)
       .first<{ id: number }>();
     id = r!.id;
   } else {
     id = entero(p.id);
     const r = await c.db
-      .prepare('UPDATE plantillas_fijos SET monto = ?2, partes = ?3, dia_pago = ?4, cada_meses = ?5, desde_mes = ?6 WHERE id = ?1')
-      .bind(id, m, partes, dia, cada, desdeMes)
+      .prepare(
+        `UPDATE plantillas_fijos SET monto = ?2, partes = ?3, dia_pago = ?4, cada_meses = ?5, desde_mes = ?6,
+           cuenta_id = CASE WHEN ?7 = 1 THEN ?8 ELSE cuenta_id END WHERE id = ?1`,
+      )
+      .bind(id, m, partes, dia, cada, desdeMes, cuenta === undefined ? 0 : 1, cuenta ? cuenta.id : null)
       .run();
     if (!r.meta.changes) return fallo('No encontré ese pago fijo.');
   }

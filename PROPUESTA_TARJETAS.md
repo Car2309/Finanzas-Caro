@@ -104,3 +104,15 @@ lectura de hoy se mantengan. Revisión en vista móvil.
 - Gastos con la principal o sin cuenta lo bajan. Con tarjeta de crédito solo gastan cupo; con otra cuenta bajan esa cuenta.
 - Pagar la tarjeta desde la principal (o sin decir de dónde) baja el "Te queda" y libera cupo.
 - Los presupuestos por categoría siguen contando todos los gastos, también los de tarjeta.
+
+## Mejoras (aprobadas e implementadas)
+
+1. "A pagar de este corte": lo cargado entre el corte anterior y el último corte, menos lo pagado después; sugerido al pagar y en el aviso.
+2. Filtro por cuenta en Movimientos como chips.
+3. Invitación en Inicio para agregar tarjetas (se puede cerrar).
+4. Reconoce la tarjeta en SMS y en el gasto rápido por sus últimos dígitos ("*1234") o por su nombre.
+5. Fijos con tarjeta: al pagarlo, el gasto queda en esa tarjeta (gasta cupo, no baja el "Te queda").
+6. En el detalle de cada tarjeta, en qué se fue el mes por categoría.
+7. Aviso de cupo alto (80 %) en Inicio y por notificación, una vez al mes.
+8. Las cuentas se ven como tarjetas, con color a elección, banco y •••• dígitos.
+9. Línea de tiempo con lo comprometido en cuotas cada mes.

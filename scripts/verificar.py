@@ -459,5 +459,59 @@ check(api('guardarCuenta', {'id': nequi, 'nombre': 'Nequi Prueba', 'tipo': 'otra
       'cambiar la principal')
 check(api('guardarCuenta', {'id': ppal, 'nombre': 'Nómina Prueba', 'tipo': 'debito', 'principal': True})['ok'] and cta(ppal)['principal'], 'y volverla a cambiar')
 
+print('\n== Mejoras de tarjetas')
+hoy_d = datetime.date.fromisoformat(HOY)
+ultimo = hoy_d.replace(day=5) if hoy_d.day >= 5 else (hoy_d.replace(day=1) - datetime.timedelta(days=1)).replace(day=5)
+anterior = (ultimo.replace(day=1) - datetime.timedelta(days=1)).replace(day=5)
+mc = api('guardarCuenta', {'nombre': 'Master Prueba', 'tipo': 'credito', 'cupo': 1000000, 'diaCorte': 5, 'diaPago': 20,
+                           'ultimos': '4321', 'banco': 'Banco Z', 'color': '#BE185D'})
+master = mc['id']
+check(mc['ok'] and cta(master)['color'] == '#be185d', 'guarda el color de la tarjeta')
+check(api('guardarCuenta', {'id': master, 'nombre': 'Master Prueba', 'tipo': 'credito', 'cupo': 1000000, 'diaCorte': 5, 'diaPago': 20, 'ultimos': '4321', 'color': 'rojo'})['ok']
+      and cta(master)['color'] == '#be185d', 'un color inválido no borra el que tenía')
+api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 7000, 'fecha': anterior.isoformat(), 'cuentaId': master}})
+api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 100000, 'fecha': (anterior + datetime.timedelta(days=1)).isoformat(), 'cuentaId': master}})
+api('registrarGasto', {'datos': {'categoria': 'Mercado', 'monto': 50000, 'fecha': ultimo.isoformat(), 'cuentaId': master}})
+despues = hoy_d > ultimo
+if despues:
+    api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 20000, 'fecha': HOY, 'cuentaId': master}})
+    api('registrarPagoTarjeta', {'cuentaId': master, 'monto': 30000, 'fecha': HOY})
+k = cta(master)
+check(k['facturado'] == 150000 and k['aPagar'] == (120000 if despues else 150000) and k['enCurso'] == (20000 if despues else 0)
+      and k['ultimoCorteTxt'] == ultimo.strftime('%d/%m/%Y'),
+      f"a pagar del corte {k['ultimoCorteTxt']}: facturado {peso(k['facturado'])}, a pagar {peso(k['aPagar'])}, en curso {peso(k['enCurso'])}")
+check(cta(nequi)['aPagar'] is None, 'las cuentas que no son de crédito no tienen "a pagar"')
+t = api('getTarjeta', {'id': visa})
+check(t['cuotasPorMes'] and all(x['mes'] > HOY[:7] or x['mes'] == HOY[:7] for x in t['cuotasPorMes'])
+      and [x['mes'] for x in t['cuotasPorMes']] == sorted(x['mes'] for x in t['cuotasPorMes']),
+      f"cuotas que vienen por mes: {[(x['mes'], x['total']) for x in t['cuotasPorMes'][:3]]}…")
+r = api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 15000, 'comercio': 'EXITO', 'descripcion': 'Compra aprobada T.Cred *4321', 'idExterno': 'sms-tc-1'}})
+g = next(x for x in api('getGastos', {'mesAbr': HOY[:7]})['gastos'] if x['id'] == r['id'])
+check(g['cuentaId'] == master, 'SMS con "*4321" queda en esa tarjeta')
+r = api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 1234, 'comercio': 'TIENDA', 'descripcion': 'Compraste $4.321 en tienda'}})
+g = next(x for x in api('getGastos', {'mesAbr': HOY[:7]})['gastos'] if x['id'] == r['id'])
+check(g['cuentaId'] is None, 'un monto como "$4.321" no se confunde con la tarjeta *4321')
+r = api('gastoRapido', {'texto': '25000 almuerzo con master prueba'})
+g = next(x for x in api('getGastos', {'mesAbr': HOY[:7]})['gastos'] if x['id'] == r['id'])
+check(r['ok'] and g['cuentaId'] == master and 'master' not in g['descripcion'].lower() and 'Master Prueba' in r['mensaje'],
+      f"gasto rápido reconoce la tarjeta por nombre -> {r['mensaje']} ({g['descripcion']})")
+r = api('gastoRapido', {'texto': '8000 parqueadero 4321'})
+g = next(x for x in api('getGastos', {'mesAbr': HOY[:7]})['gastos'] if x['id'] == r['id'])
+check(g['cuentaId'] == master, 'gasto rápido reconoce la tarjeta por sus dígitos')
+check(api('registrarGasto', {'datos': {'categoria': CAT_VAR, 'monto': 1, 'cuenta': '4321'}})['ok'], 'cuenta por dígitos en el campo cuenta (Atajo)')
+SIG = (hoy_d.replace(day=28) + datetime.timedelta(days=4)).strftime('%Y-%m')  # los fijos se generan desde el mes siguiente a lo importado
+pl = api('guardarPlantilla', {'categoria': CAT_VAR, 'monto': 30000, 'diaPago': 3, 'desdeMes': SIG, 'cuentaId': master})
+pt = next(x for x in api('getGestion')['plantillas'] if x['id'] == pl['id'])
+check(pl['ok'] and pt['cuentaId'] == master and pt['cuenta'] == 'Master Prueba', 'fijo con tarjeta')
+fj = next(i for i in api('getFijosEstado', {'mesAbr': SIG})['items'] if i['categoria'] == CAT_VAR and not i['pagado'] and i['montoPlaneado'] == 30000)
+q_antes, usado_antes = queda(), cta(master)['usado']
+api('marcarFijoPagado', {'fila': fj['fila'], 'monto': 30000, 'fechaStr': HOY})
+check(cta(master)['usado'] == usado_antes + 30000 and queda() == q_antes, 'pagar ese fijo gasta cupo de la tarjeta, no baja el Te queda')
+check(api('guardarPlantilla', {'id': pl['id'], 'monto': 30000, 'diaPago': 3, 'desdeMes': SIG})['ok']
+      and next(x for x in api('getGestion')['plantillas'] if x['id'] == pl['id'])['cuentaId'] == master, 'editar el fijo sin mandar cuenta la conserva')
+check(api('guardarPlantilla', {'id': pl['id'], 'monto': 30000, 'diaPago': 3, 'desdeMes': SIG, 'cuentaId': ''})['ok']
+      and next(x for x in api('getGestion')['plantillas'] if x['id'] == pl['id'])['cuentaId'] is None, 'quitarle la tarjeta al fijo')
+api('terminarPlantilla', {'id': pl['id'], 'desdeMes': SIG})
+
 print(f"\n{len(fallas)} falla(s).")
 sys.exit(1 if fallas else 0)

@@ -461,3 +461,35 @@ svg.ritmo { width: 100%; height: 120px; display: block; overflow: visible; }
 .hero .queda b { font-size: 16px; color: var(--text); margin-left: 4px; }
 .hero .label[data-act], .hero .big[data-act] { cursor: pointer; }
 .big-saldo { font-size: 18px; }
+/* ---------- tarjetas como tarjetas ---------- */
+.tc-wrap { margin-bottom: 16px; cursor: pointer; }
+.tc { position: relative; overflow: hidden; border-radius: 18px; padding: 14px 18px 12px; color: #fff; min-height: 150px;
+  display: flex; flex-direction: column; aspect-ratio: 2; max-height: 200px;
+  background: linear-gradient(135deg, var(--tc), color-mix(in srgb, var(--tc) 45%, #000));
+  box-shadow: 0 10px 24px -12px color-mix(in srgb, var(--tc) 70%, transparent); }
+.tc::after { content: ''; position: absolute; right: -40px; top: -50px; width: 180px; height: 180px; border-radius: 50%;
+  background: rgba(255, 255, 255, .08); pointer-events: none; }
+.tc.archivada { filter: grayscale(.8); opacity: .6; }
+.tc-top { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; font-weight: 600; opacity: .92; }
+.tc-tag { font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: rgba(255, 255, 255, .18); }
+.tc-nombre { font-size: 19px; font-weight: 700; margin-top: auto; letter-spacing: -.01em; }
+.tc-num { font-size: 15px; letter-spacing: .14em; opacity: .85; margin: 2px 0 10px; }
+.tc-bar { height: 5px; border-radius: 99px; background: rgba(255, 255, 255, .22); overflow: hidden; }
+.tc-bar i { display: block; height: 100%; border-radius: 99px; background: #fff; }
+.tc-bar i.warn { background: #fde68a; } .tc-bar i.bad { background: #fca5a5; }
+.tc-pie { display: flex; justify-content: space-between; font-size: 12px; opacity: .92; margin-top: 6px; }
+.tc-pie b { font-size: 15px; margin-left: 3px; }
+.tc-info { font-size: 12.5px; color: var(--muted); padding: 8px 4px 0; }
+.tc-info b { color: var(--text); font-weight: 600; }
+.swatches { display: flex; flex-wrap: wrap; gap: 10px; }
+.swatches .sw { width: 30px; height: 30px; border-radius: 50%; border: 2px solid transparent; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .15); cursor: pointer; }
+.swatches .sw.active { border-color: var(--text); }
+.hbar { display: grid; grid-template-columns: 92px 1fr auto; align-items: center; gap: 10px; font-size: 13px; padding: 5px 0; }
+.hbar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.hbar b { font-weight: 600; font-size: 13px; }
+.invita { margin-bottom: 12px; }
+.invita-t { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.invita-t svg { width: 20px; height: 20px; color: var(--gold); }
+.invita-t .x { margin-left: auto; background: none; border: 0; color: var(--muted); font-size: 22px; line-height: 1; cursor: pointer; }
+.invita p { font-size: 13px; color: var(--muted); margin: 6px 0 12px; }
+#movCuentaChips { padding-top: 0; }

@@ -242,12 +242,24 @@ export async function avisoTarjetas(c: Ctx): Promise<void> {
       });
     }
     const pago = k.diasParaPago;
-    if (pago === 0 || pago === 3) {
-      if (!(await primeraVez(c, `tarjeta-pago:${k.id}:${k.proximoPago}:${pago}`))) continue;
+    // Sin nada por pagar del corte no se avisa el pago.
+    if ((pago === 0 || pago === 3) && (k.aPagar === null || k.aPagar > 0)
+      && (await primeraVez(c, `tarjeta-pago:${k.id}:${k.proximoPago}:${pago}`))) {
       await enviarATodos(c, {
         title: pago === 0 ? `Hoy pagas tu ${k.nombre}` : `En 3 días pagas tu ${k.nombre} (${k.proximoPagoTxt.slice(0, 5)})`,
-        body: `Cargos de este mes: ${fmt(k.cargosMes)}.` + (k.usado !== null ? ` Deuda total: ${fmt(k.usado)}.` : ''),
+        body: k.aPagar !== null
+          ? `A pagar de este corte: ${fmt(k.aPagar)}.` + (k.usado !== null ? ` Deuda total: ${fmt(k.usado)}.` : '')
+          : `Cargos de este mes: ${fmt(k.cargosMes)}.` + (k.usado !== null ? ` Deuda total: ${fmt(k.usado)}.` : ''),
         tag: `tarjeta-${k.id}`,
+      });
+    }
+    // Cupo alto: una vez al mes por tarjeta al pasar del 80 %.
+    if (k.cupo && k.usado !== null && k.usado >= k.cupo * 0.8
+      && (await primeraVez(c, `tarjeta-cupo:${k.id}:${c.hoy.slice(0, 7)}`))) {
+      await enviarATodos(c, {
+        title: `Tu ${k.nombre} va en ${Math.round((k.usado / k.cupo) * 100)}% del cupo`,
+        body: `Te quedan ${fmt(Math.max(0, k.cupo - k.usado))} disponibles.`,
+        tag: `tarjeta-cupo-${k.id}`,
       });
     }
   }
