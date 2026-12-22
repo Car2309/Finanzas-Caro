@@ -92,7 +92,7 @@ function json(data: unknown, extra: Record<string, string>, status = 200): Respo
   // Apps Script devolvía 200 incluso en errores; se mantiene para no romper app.js.
   return new Response(JSON.stringify(data === undefined ? null : data), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extra },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...extra },
   });
 }
 

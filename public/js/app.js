@@ -372,6 +372,7 @@ const ACT = {
   irA, setMes, abrirPagina,
   cerrarPagina: () => cerrarPagina(false),
   elegirMes: hojaElegirMes,
+  setMesHoja: (m) => { cerrarHoja(); setMes(m); },
   togglePrivado() { S.privado = !S.privado; localStorage.setItem('privado', S.privado); pintarInicio(); },
   nuevoGasto: () => hojaGasto(null),
   nuevaComision: () => hojaComision(null),
@@ -580,7 +581,7 @@ function listaAgrupada(lista, conPapelera) {
 
 function hojaElegirMes() {
   abrirHoja(`<h3>Elige el mes</h3><div class="card menu" style="margin:0">${S.meses.meses.slice().reverse().map((m) => `
-    <div class="item" data-act="setMes" data-arg="${m}" onclick="cerrarHoja()"><div class="body"><div class="t">${esc(nombreMes(m))}</div></div>${m === S.mes ? `<span class="link">${icono('check')}</span>` : ''}</div>`).join('')}</div>`);
+    <div class="item" data-act="setMesHoja" data-arg="${m}"><div class="body"><div class="t">${esc(nombreMes(m))}</div></div>${m === S.mes ? `<span class="link">${icono('check')}</span>` : ''}</div>`).join('')}</div>`);
 }
 
 // ---------------------------------------------------------------- AGREGAR / EDITAR GASTO
