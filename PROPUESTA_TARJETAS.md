@@ -87,3 +87,13 @@ mañana o día de pago en 3 días / hoy y manda un push por tarjeta, una sola ve
 Se agregan a `scripts/verificar.py`: crear tarjeta, gasto con tarjeta, compra a 12 cuotas (12 gastos, cada mes resta solo la
 cuota, cupo baja el total), pago de tarjeta (sube el disponible, "Te queda" igual), borrar la compra, y que las 0 fallas de
 lectura de hoy se mantengan. Revisión en vista móvil.
+
+## Saldos por cuenta (aprobado e implementado)
+
+- Cada cuenta que no es de crédito tiene su saldo: el de cuando se registró (o el último "Ajustar saldo")
+  + ingresos y transferencias que entran − gastos, pagos de tarjeta y transferencias que salen.
+- Una cuenta **principal**: recibe los gastos e ingresos que no dicen cuenta, y su saldo sale grande en Inicio.
+  Al cambiar de principal se congela el saldo de las dos, para que lo pasado no se mueva de cuenta.
+- Las demás cuentas salen pequeñas en Inicio (las tarjetas con su disponible); "Te queda este mes" queda como línea.
+- Pagos de tarjeta eligen de qué cuenta salen; "Pasar dinero" mueve saldo entre cuentas; los ingresos
+  eligen a qué cuenta llegan (y los mensuales, qué día).

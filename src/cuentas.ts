@@ -7,6 +7,11 @@
 //
 // Cupo usado = saldo inicial + todo lo cargado (incluidas las cuotas futuras, que el banco ya
 // bloquea) + gastos de comisión pagados con la tarjeta − pagos registrados.
+//
+// Saldo de una cuenta que no es de crédito (migración 0007) = saldo con que se registró (o el último
+// "ajustar saldo") + ingresos que entran + transferencias que entran − gastos − pagos de tarjeta que
+// salen de ella − transferencias que salen, contando solo lo posterior a ese momento y hasta hoy.
+// La cuenta principal también recibe los gastos e ingresos que no dicen cuenta.
 
 import type { Ctx } from './acciones';
 import { fechaValida, formatoFecha, mesDe } from './fechas';
@@ -73,6 +78,16 @@ export async function leerCuenta(c: Ctx, p: P): Promise<CuentaElegida | null | u
   return r ?? fallo('Esa cuenta o tarjeta ya no existe. Recarga la página.');
 }
 
+/** Cuenta de dinero (no crédito) para ingresos, transferencias y origen de pagos. undefined = no se mandó. */
+export async function leerCuentaDinero(c: Ctx, v: unknown): Promise<CuentaElegida | null | undefined | Fallo> {
+  if (v === undefined) return undefined;
+  if (vacio(v)) return null;
+  const r = await c.db.prepare('SELECT id, tipo, nombre FROM cuentas WHERE id = ?1 AND activa = 1').bind(entero(v)).first<CuentaElegida>();
+  if (!r) return fallo('Esa cuenta ya no existe. Recarga la página.');
+  if (r.tipo === 'credito') return fallo('Elige una cuenta de ahorros, débito o efectivo (no una tarjeta de crédito).');
+  return r;
+}
+
 /** Valores de las n cuotas: todas iguales al valor dado (con interés) o el total repartido (la última ajusta). */
 export function valoresCuotas(total: number, n: number, valorCuota: number | null): number[] {
   if (valorCuota) return Array(n).fill(valorCuota);
@@ -118,7 +133,8 @@ export async function crearCompraCuotas(
 // ------------------------------------------------------------ acciones
 export const ACCIONES_CUENTAS_QUE_ESCRIBEN = [
   'guardarCuenta', 'archivarCuenta', 'registrarPagoTarjeta', 'eliminarPagoTarjeta', 'restaurarPagoTarjeta',
-  'eliminarCompraCuotas', 'restaurarCompraCuotas',
+  'eliminarCompraCuotas', 'restaurarCompraCuotas', 'ajustarSaldo', 'restaurarSaldoCuenta', 'transferir',
+  'eliminarTransferencia', 'restaurarTransferencia',
 ];
 
 export function accionCuenta(action: string, p: P, c: Ctx): Promise<unknown> | null {
@@ -132,6 +148,11 @@ export function accionCuenta(action: string, p: P, c: Ctx): Promise<unknown> | n
     case 'restaurarPagoTarjeta': return conTry(() => papeleraPago(c, p.id, false));
     case 'eliminarCompraCuotas': return conTry(() => eliminarCompraCuotas(c, p.id, p.todas));
     case 'restaurarCompraCuotas': return conTry(() => restaurarCompraCuotas(c, p.id, p.marca));
+    case 'ajustarSaldo': return conTry(() => ajustarSaldo(c, p.id, p.saldo));
+    case 'restaurarSaldoCuenta': return conTry(() => restaurarSaldoCuenta(c, p));
+    case 'transferir': return conTry(() => transferir(c, p));
+    case 'eliminarTransferencia': return conTry(() => papeleraTransferencia(c, p.id, true));
+    case 'restaurarTransferencia': return conTry(() => papeleraTransferencia(c, p.id, false));
     default: return null;
   }
 }
@@ -146,7 +167,7 @@ async function conTry(fn: () => Promise<Ok | Fallo>): Promise<Ok | Fallo> {
 
 interface FilaCuenta {
   id: number; nombre: string; banco: string | null; ultimos: string | null; tipo: TipoCuenta; cupo: number | null; dia_corte: number | null; dia_pago: number | null;
-  saldo_inicial: number; activa: number; cargos: number; cargos_com: number; pagos: number; cargos_mes: number;
+  saldo_inicial: number; activa: number; principal: number; saldo_fecha: string | null; saldo_en: string | null; cargos: number; cargos_com: number; pagos: number; cargos_mes: number;
 }
 
 function sqlCuentas(c: Ctx, donde: string, ...extra: unknown[]) {
@@ -166,13 +187,59 @@ function sqlCuentas(c: Ctx, donde: string, ...extra: unknown[]) {
     .bind(`${mes}-01`, `${mes}-31`, ...extra);
 }
 
-function formaCuenta(c: Ctx, k: FilaCuenta) {
+// Filas "posteriores al saldo" de la cuenta k y no futuras (?1 = hoy).
+// Lo creado en el mismo segundo del saldo ya está incluido en él (por eso ">" y no ">=").
+const NUEVO = (f: string, ce: string) => `${f} <= ?1 AND (${f} > k.saldo_fecha OR (${f} = k.saldo_fecha AND ${ce} > k.saldo_en))`;
+const CON_SALDO = "k.tipo <> 'credito' AND k.saldo_fecha IS NOT NULL";
+
+/** Saldo actual de cada cuenta que no es de crédito. */
+async function saldosCuentas(c: Ctx): Promise<Map<number, number>> {
+  const q = (sql: string) => c.db.prepare(sql).bind(c.hoy);
+  const res = await c.db.batch([
+    c.db.prepare(`SELECT k.id, k.principal, k.saldo_inicial, k.saldo_fecha FROM cuentas k WHERE ${CON_SALDO}`),
+    q(`SELECT k.id, -SUM(g.monto) AS v FROM cuentas k JOIN gastos g ON (g.cuenta_id = k.id OR (g.cuenta_id IS NULL AND k.principal = 1))
+        WHERE ${CON_SALDO} AND g.eliminado_en IS NULL AND ${NUEVO('g.fecha', 'g.creado_en')} GROUP BY k.id`),
+    q(`SELECT k.id, -SUM(g.monto) AS v FROM cuentas k JOIN gastos_comision g ON g.cuenta_id = k.id JOIN comisiones m ON m.id = g.comision_id
+        WHERE ${CON_SALDO} AND g.eliminado_en IS NULL AND m.eliminado_en IS NULL AND ${NUEVO('g.fecha', 'g.creado_en')} GROUP BY k.id`),
+    q(`SELECT k.id, SUM(i.monto) AS v FROM cuentas k JOIN ingresos_extra i ON (i.cuenta_id = k.id OR (i.cuenta_id IS NULL AND k.principal = 1))
+        WHERE ${CON_SALDO} AND i.eliminado_en IS NULL AND ${NUEVO('i.fecha', 'i.creado_en')} GROUP BY k.id`),
+    q(`SELECT k.id, -SUM(t.monto) AS v FROM cuentas k JOIN pagos_tarjeta t ON t.origen_id = k.id
+        WHERE ${CON_SALDO} AND t.eliminado_en IS NULL AND ${NUEVO('t.fecha', 't.creado_en')} GROUP BY k.id`),
+    q(`SELECT k.id, -SUM(t.monto) AS v FROM cuentas k JOIN transferencias t ON t.origen_id = k.id
+        WHERE ${CON_SALDO} AND t.eliminado_en IS NULL AND ${NUEVO('t.fecha', 't.creado_en')} GROUP BY k.id`),
+    q(`SELECT k.id, SUM(t.monto) AS v FROM cuentas k JOIN transferencias t ON t.destino_id = k.id
+        WHERE ${CON_SALDO} AND t.eliminado_en IS NULL AND ${NUEVO('t.fecha', 't.creado_en')} GROUP BY k.id`),
+    c.db.prepare('SELECT monto, desde_mes, hasta_mes, dia, cuenta_id FROM ingresos_recurrentes'),
+  ]);
+  type K = { id: number; principal: number; saldo_inicial: number; saldo_fecha: string };
+  const cuentas = res[0].results as K[];
+  const out = new Map<number, number>(cuentas.map((k) => [k.id, k.saldo_inicial]));
+  for (const r of res.slice(1, 7)) for (const f of r.results as { id: number; v: number }[]) out.set(f.id, (out.get(f.id) ?? 0) + (f.v || 0));
+  // Ingresos de cada mes: llegan el día "dia" (1 si no se dijo) a su cuenta o a la principal.
+  type R = { monto: number; desde_mes: string; hasta_mes: string | null; dia: number | null; cuenta_id: number | null };
+  const mesHoy = c.hoy.slice(0, 7);
+  for (const k of cuentas) {
+    for (const r of res[7].results as R[]) {
+      if (!(r.cuenta_id === k.id || (r.cuenta_id === null && k.principal))) continue;
+      for (let m = k.saldo_fecha.slice(0, 7); m <= mesHoy; m = fechaMasMeses(m + '-01', 1).slice(0, 7)) {
+        if (m < r.desde_mes || (r.hasta_mes && m > r.hasta_mes)) continue;
+        const d = ajustarDia(m, r.dia || 1);
+        if (d > k.saldo_fecha && d <= c.hoy) out.set(k.id, (out.get(k.id) ?? 0) + r.monto);
+      }
+    }
+  }
+  return out;
+}
+
+function formaCuenta(c: Ctx, k: FilaCuenta, saldos?: Map<number, number>) {
   const credito = k.tipo === 'credito';
   const usado = credito ? k.saldo_inicial + k.cargos + k.cargos_com - k.pagos : null;
   const proximoCorte = credito && k.dia_corte ? proximaFecha(c.hoy, k.dia_corte) : null;
   const proximoPago = credito && k.dia_pago ? proximaFecha(c.hoy, k.dia_pago) : null;
   return {
     id: k.id, nombre: k.nombre, banco: k.banco || '', ultimos: k.ultimos || '', tipo: k.tipo, activa: !!k.activa,
+    principal: !!k.principal, saldo: !credito && k.saldo_fecha ? (saldos?.get(k.id) ?? k.saldo_inicial) : null,
+    saldoDesde: !credito && k.saldo_fecha ? formatoFecha(k.saldo_fecha) : '',
     cupo: k.cupo, diaCorte: k.dia_corte, diaPago: k.dia_pago, saldoInicial: k.saldo_inicial,
     usado, disponible: credito && k.cupo !== null && usado !== null ? k.cupo - usado : null,
     cargosMes: k.cargos_mes,
@@ -184,8 +251,8 @@ function formaCuenta(c: Ctx, k: FilaCuenta) {
 }
 
 export async function getCuentas(c: Ctx) {
-  const r = await sqlCuentas(c, '1 = 1').all<FilaCuenta>();
-  return { cuentas: r.results.map((k) => formaCuenta(c, k)) };
+  const [r, saldos] = await Promise.all([sqlCuentas(c, '1 = 1').all<FilaCuenta>(), saldosCuentas(c)]);
+  return { cuentas: r.results.map((k) => formaCuenta(c, k, saldos)) };
 }
 
 async function getTarjeta(c: Ctx, idIn: unknown) {
@@ -193,7 +260,8 @@ async function getTarjeta(c: Ctx, idIn: unknown) {
   const k = await sqlCuentas(c, 'k.id = ?3', id).first<FilaCuenta>();
   if (!k) return { error: 'No encontré esa cuenta.' };
   const mes = mesDe(c.hoy);
-  const [cuotas, pagos, movs] = await c.db.batch([
+  const saldos = await saldosCuentas(c);
+  const [cuotas, pagos, movs, transf] = await c.db.batch([
     c.db
       .prepare(
         `SELECT cc.id, cc.fecha, cc.descripcion, cc.cuotas, cc.valor_cuota, cc.monto_total, cat.nombre AS categoria,
@@ -206,25 +274,41 @@ async function getTarjeta(c: Ctx, idIn: unknown) {
           GROUP BY cc.id ORDER BY cc.fecha DESC, cc.id DESC`,
       )
       .bind(id, c.hoy),
-    c.db.prepare('SELECT id, fecha, monto, nota FROM pagos_tarjeta WHERE cuenta_id = ?1 AND eliminado_en IS NULL ORDER BY fecha DESC, id DESC LIMIT 30').bind(id),
+    c.db
+      .prepare(
+        `SELECT p.id, p.fecha, p.monto, p.nota, o.nombre AS origen, d.nombre AS tarjeta, p.cuenta_id = ?1 AS recibido
+           FROM pagos_tarjeta p JOIN cuentas d ON d.id = p.cuenta_id LEFT JOIN cuentas o ON o.id = p.origen_id
+          WHERE (p.cuenta_id = ?1 OR p.origen_id = ?1) AND p.eliminado_en IS NULL ORDER BY p.fecha DESC, p.id DESC LIMIT 30`,
+      )
+      .bind(id),
     c.db
       .prepare(
         `SELECT g.id, g.fecha, cat.nombre AS categoria, g.descripcion, g.monto, g.cuota, cc.cuotas
            FROM gastos g JOIN categorias cat ON cat.id = g.categoria_id LEFT JOIN compras_cuotas cc ON cc.id = g.compra_id
-          WHERE g.cuenta_id = ?1 AND g.eliminado_en IS NULL AND g.fecha BETWEEN ?2 AND ?3
+          WHERE (g.cuenta_id = ?1 OR (g.cuenta_id IS NULL AND ?4 = 1)) AND g.eliminado_en IS NULL AND g.fecha BETWEEN ?2 AND ?3
           ORDER BY g.fecha DESC, g.id DESC`,
       )
-      .bind(id, `${mes}-01`, `${mes}-31`),
+      .bind(id, `${mes}-01`, `${mes}-31`, k.principal ? 1 : 0),
+    c.db
+      .prepare(
+        `SELECT t.id, t.fecha, t.monto, t.nota, o.nombre AS origen, d.nombre AS destino, t.destino_id = ?1 AS entra
+           FROM transferencias t JOIN cuentas o ON o.id = t.origen_id JOIN cuentas d ON d.id = t.destino_id
+          WHERE (t.origen_id = ?1 OR t.destino_id = ?1) AND t.eliminado_en IS NULL ORDER BY t.fecha DESC, t.id DESC LIMIT 30`,
+      )
+      .bind(id),
   ]);
   type FC = { id: number; fecha: string; descripcion: string; cuotas: number; valor_cuota: number; monto_total: number; categoria: string; cobradas: number; falta: number; proxima: string | null };
   return {
-    cuenta: formaCuenta(c, k),
+    cuenta: formaCuenta(c, k, saldos),
     compras: (cuotas.results as unknown as FC[]).map((x) => ({
       id: x.id, fecha: formatoFecha(x.fecha), descripcion: x.descripcion, categoria: x.categoria, cuotas: x.cuotas,
       valorCuota: x.valor_cuota, montoTotal: x.monto_total, cobradas: x.cobradas, falta: x.falta,
       proxima: x.proxima ? formatoFecha(x.proxima) : '', terminada: x.falta <= 0,
     })),
-    pagos: (pagos.results as { id: number; fecha: string; monto: number; nota: string }[]).map((x) => ({ ...x, fecha: formatoFecha(x.fecha) })),
+    pagos: (pagos.results as { id: number; fecha: string; monto: number; nota: string; origen: string | null; tarjeta: string; recibido: number }[])
+      .map((x) => ({ ...x, recibido: !!x.recibido, fecha: formatoFecha(x.fecha) })),
+    transferencias: (transf.results as { id: number; fecha: string; monto: number; nota: string; origen: string; destino: string; entra: number }[])
+      .map((x) => ({ ...x, entra: !!x.entra, fecha: formatoFecha(x.fecha) })),
     movimientosMes: (movs.results as { id: number; fecha: string; categoria: string; descripcion: string; monto: number; cuota: number | null; cuotas: number | null }[])
       .map((x) => ({ ...x, fechaISO: x.fecha, fecha: formatoFecha(x.fecha) })),
   };
@@ -253,7 +337,12 @@ async function guardarCuenta(c: Ctx, p: P): Promise<Ok | Fallo> {
     const dp = diaValido(p.diaPago); if (dp !== null && typeof dp === 'object') return dp; pagoDia = dp;
     saldo = vacio(p.saldoInicial) ? 0 : monto(p.saldoInicial);
     if (isNaN(saldo) || saldo < 0) return fallo('Lo ya usado no es válido.');
+  } else {
+    saldo = vacio(p.saldoInicial) ? 0 : monto(p.saldoInicial);
+    if (isNaN(saldo)) return fallo('El saldo no es válido.');
   }
+  const quierePrincipal = !credito && (p.principal === true || p.principal === 'true' || p.principal === 1);
+  const ahora = ahoraISO();
   const repetida = await c.db.prepare('SELECT id FROM cuentas WHERE nombre = ?1 AND id IS NOT ?2').bind(nombre, vacio(p.id) ? null : entero(p.id)).first();
   if (repetida) return fallo('Ya tienes una cuenta con ese nombre.');
   if (!vacio(p.id)) {
@@ -263,32 +352,87 @@ async function guardarCuenta(c: Ctx, p: P): Promise<Ok | Fallo> {
       if (cuotas) return fallo('Esta tarjeta tiene compras a cuotas: debe seguir siendo de crédito.');
     }
     const r = await c.db
-      .prepare('UPDATE cuentas SET nombre = ?2, tipo = ?3, cupo = ?4, dia_corte = ?5, dia_pago = ?6, saldo_inicial = ?7, banco = ?8, ultimos = ?9 WHERE id = ?1')
-      .bind(id, nombre, tipo, cupo, corte, pagoDia, saldo, banco, ultimos)
+      .prepare(
+        // Crédito: saldo_inicial = lo ya usado. Otras: el saldo solo se fija al crearla o con "ajustar saldo".
+        `UPDATE cuentas SET nombre = ?2, tipo = ?3, cupo = ?4, dia_corte = ?5, dia_pago = ?6, banco = ?8, ultimos = ?9,
+           saldo_inicial = CASE WHEN ?3 = 'credito' OR saldo_fecha IS NULL THEN ?7 ELSE saldo_inicial END,
+           saldo_fecha = CASE WHEN ?3 = 'credito' THEN NULL ELSE COALESCE(saldo_fecha, ?10) END,
+           saldo_en = CASE WHEN ?3 = 'credito' THEN NULL ELSE COALESCE(saldo_en, ?11) END,
+           principal = CASE WHEN ?3 = 'credito' THEN 0 ELSE principal END
+         WHERE id = ?1`,
+      )
+      .bind(id, nombre, tipo, cupo, corte, pagoDia, saldo, banco, ultimos, c.hoy, ahora)
       .run();
     if (!r.meta.changes) return fallo('No encontré esa cuenta.');
+    await fijarPrincipal(c, id, quierePrincipal);
     return { ok: true, mensaje: 'Cuenta actualizada ✅', id };
   }
   const r = await c.db
     .prepare(
-      `INSERT INTO cuentas (nombre, tipo, cupo, dia_corte, dia_pago, saldo_inicial, banco, ultimos, orden)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT COALESCE(MAX(orden), 0) + 1 FROM cuentas)) RETURNING id`,
+      `INSERT INTO cuentas (nombre, tipo, cupo, dia_corte, dia_pago, saldo_inicial, banco, ultimos, saldo_fecha, saldo_en, orden)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, (SELECT COALESCE(MAX(orden), 0) + 1 FROM cuentas)) RETURNING id`,
     )
-    .bind(nombre, tipo, cupo, corte, pagoDia, saldo, banco, ultimos)
+    .bind(nombre, tipo, cupo, corte, pagoDia, saldo, banco, ultimos, credito ? null : c.hoy, credito ? null : ahora)
     .first<{ id: number }>();
+  if (r) await fijarPrincipal(c, r.id, quierePrincipal);
   return { ok: true, mensaje: 'Cuenta creada ✅', id: r?.id };
 }
 
-async function archivarCuenta(c: Ctx, idIn: unknown, activa: unknown): Promise<Ok | Fallo> {
-  const valor = activa === true || activa === 'true' || activa === 1 ? 1 : 0;
-  const r = await c.db.prepare('UPDATE cuentas SET activa = ?2 WHERE id = ?1').bind(entero(idIn), valor).run();
-  if (!r.meta.changes) return fallo('No encontré esa cuenta.');
-  return { ok: true, mensaje: valor ? 'Cuenta activada ✅' : 'Cuenta archivada ✅ (sus gastos se conservan)' };
+/**
+ * Congela el saldo de esas cuentas tal como está hoy. Se usa antes de cambiar cuál es la principal:
+ * así los gastos e ingresos "sin cuenta" ya contados se quedan en la principal anterior y no se
+ * mueven a la nueva.
+ */
+async function congelarSaldos(c: Ctx, ids: number[]) {
+  const saldos = await saldosCuentas(c);
+  const ahora = ahoraISO();
+  const stmts = ids.filter((id) => saldos.has(id)).map((id) =>
+    c.db.prepare('UPDATE cuentas SET saldo_inicial = ?2, saldo_fecha = ?3, saldo_en = ?4 WHERE id = ?1').bind(id, saldos.get(id), c.hoy, ahora));
+  if (stmts.length) await c.db.batch(stmts);
 }
 
-async function registrarPagoTarjeta(c: Ctx, p: P): Promise<Ok | Fallo> {
-  const k = await c.db.prepare("SELECT id FROM cuentas WHERE id = ?1 AND tipo = 'credito'").bind(entero(p.cuentaId)).first<{ id: number }>();
-  if (!k) return fallo('Elige una tarjeta de crédito.');
+/** Marca la principal (solo una). Si no hay ninguna activa, esta cuenta de dinero queda como principal. */
+async function fijarPrincipal(c: Ctx, id: number, quiere: boolean) {
+  const actual = await c.db.prepare('SELECT id FROM cuentas WHERE principal = 1 AND activa = 1').first<{ id: number }>();
+  if (actual?.id === id) return;
+  if (!quiere) {
+    if (actual) return;
+    const k = await c.db.prepare("SELECT id FROM cuentas WHERE id = ?1 AND tipo <> 'credito' AND activa = 1").bind(id).first();
+    if (!k) return;
+  }
+  await congelarSaldos(c, actual ? [actual.id, id] : [id]);
+  await c.db.prepare('UPDATE cuentas SET principal = CASE WHEN id = ?1 THEN 1 ELSE 0 END').bind(id).run();
+}
+
+async function ajustarSaldo(c: Ctx, idIn: unknown, saldoIn: unknown): Promise<Ok | Fallo> {
+  const saldo = monto(saldoIn);
+  if (isNaN(saldo)) return fallo('Escribe el saldo que dice el banco.');
+  const k = await c.db.prepare('SELECT id, tipo, saldo_inicial, saldo_fecha, saldo_en FROM cuentas WHERE id = ?1').bind(entero(idIn))
+    .first<{ id: number; tipo: string; saldo_inicial: number; saldo_fecha: string | null; saldo_en: string | null }>();
+  if (!k) return fallo('No encontré esa cuenta.');
+  if (k.tipo === 'credito') return fallo('Las tarjetas de crédito no tienen saldo: usa "ya usado" al editarla.');
+  await c.db.prepare('UPDATE cuentas SET saldo_inicial = ?2, saldo_fecha = ?3, saldo_en = ?4 WHERE id = ?1').bind(k.id, saldo, c.hoy, ahoraISO()).run();
+  return { ok: true, mensaje: 'Saldo ajustado ✅', previo: { saldo: k.saldo_inicial, fecha: k.saldo_fecha, en: k.saldo_en } };
+}
+
+async function restaurarSaldoCuenta(c: Ctx, p: P): Promise<Ok | Fallo> {
+  const saldo = monto(p.saldo);
+  const fecha = p.fecha ?? null, en = p.en ?? null;
+  if (isNaN(saldo) || (fecha !== null && !fechaValida(fecha)) || (en !== null && typeof en !== 'string')) return fallo('Datos no válidos.');
+  const r = await c.db.prepare("UPDATE cuentas SET saldo_inicial = ?2, saldo_fecha = ?3, saldo_en = ?4 WHERE id = ?1 AND tipo <> 'credito'")
+    .bind(entero(p.id), saldo, fecha, en).run();
+  if (!r.meta.changes) return fallo('No encontré esa cuenta.');
+  return { ok: true, mensaje: 'Saldo restaurado ✅' };
+}
+
+async function transferir(c: Ctx, p: P): Promise<Ok | Fallo> {
+  const o = await leerCuentaDinero(c, p.origenId);
+  if (o && 'ok' in o) return o;
+  if (!o) return fallo('Elige de qué cuenta sale.');
+  const d = await leerCuentaDinero(c, p.destinoId);
+  if (d && 'ok' in d) return d;
+  if (!d) return fallo('Elige a qué cuenta llega.');
+  if (o.id === d.id) return fallo('Elige dos cuentas distintas.');
   const m = monto(p.monto);
   if (isNaN(m) || m <= 0) return fallo('El monto no es válido.');
   let fecha = c.hoy;
@@ -297,8 +441,53 @@ async function registrarPagoTarjeta(c: Ctx, p: P): Promise<Ok | Fallo> {
     fecha = p.fecha;
   }
   const r = await c.db
-    .prepare('INSERT INTO pagos_tarjeta (cuenta_id, fecha, monto, nota) VALUES (?1, ?2, ?3, ?4) RETURNING id')
-    .bind(k.id, fecha, m, texto(p.nota, 120))
+    .prepare('INSERT INTO transferencias (fecha, origen_id, destino_id, monto, nota) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id')
+    .bind(fecha, o.id, d.id, m, texto(p.nota, 120))
+    .first<{ id: number }>();
+  return { ok: true, mensaje: `Pasaste $${m.toLocaleString('es-CO')} de ${o.nombre} a ${d.nombre} ✅`, id: r?.id };
+}
+
+async function papeleraTransferencia(c: Ctx, idIn: unknown, eliminar: boolean): Promise<Ok | Fallo> {
+  const r = await c.db
+    .prepare(
+      eliminar
+        ? 'UPDATE transferencias SET eliminado_en = ?2 WHERE id = ?1 AND eliminado_en IS NULL'
+        : 'UPDATE transferencias SET eliminado_en = NULL WHERE id = ?1 AND eliminado_en IS NOT NULL AND ?2 IS NOT NULL',
+    )
+    .bind(entero(idIn), ahoraISO())
+    .run();
+  if (!r.meta.changes) return fallo('No encontré esa transferencia.');
+  return { ok: true, mensaje: eliminar ? 'Transferencia eliminada ✅' : 'Transferencia restaurada ✅' };
+}
+
+async function archivarCuenta(c: Ctx, idIn: unknown, activa: unknown): Promise<Ok | Fallo> {
+  const valor = activa === true || activa === 'true' || activa === 1 ? 1 : 0;
+  if (!valor) {
+    const era = await c.db.prepare('SELECT 1 FROM cuentas WHERE id = ?1 AND principal = 1').bind(entero(idIn)).first();
+    if (era) await congelarSaldos(c, [entero(idIn)]);
+  }
+  const r = await c.db.prepare('UPDATE cuentas SET activa = ?2, principal = CASE WHEN ?2 = 0 THEN 0 ELSE principal END WHERE id = ?1')
+    .bind(entero(idIn), valor).run();
+  if (!r.meta.changes) return fallo('No encontré esa cuenta.');
+  if (valor) await fijarPrincipal(c, entero(idIn), false);
+  return { ok: true, mensaje: valor ? 'Cuenta activada ✅' : 'Cuenta archivada ✅ (sus gastos se conservan)' };
+}
+
+async function registrarPagoTarjeta(c: Ctx, p: P): Promise<Ok | Fallo> {
+  const k = await c.db.prepare("SELECT id FROM cuentas WHERE id = ?1 AND tipo = 'credito'").bind(entero(p.cuentaId)).first<{ id: number }>();
+  if (!k) return fallo('Elige una tarjeta de crédito.');
+  const origen = await leerCuentaDinero(c, p.origenId);
+  if (origen && 'ok' in origen) return origen;
+  const m = monto(p.monto);
+  if (isNaN(m) || m <= 0) return fallo('El monto no es válido.');
+  let fecha = c.hoy;
+  if (p.fecha) {
+    if (!fechaValida(p.fecha)) return fallo('La fecha no es válida.');
+    fecha = p.fecha;
+  }
+  const r = await c.db
+    .prepare('INSERT INTO pagos_tarjeta (cuenta_id, fecha, monto, nota, origen_id) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id')
+    .bind(k.id, fecha, m, texto(p.nota, 120), origen ? origen.id : null)
     .first<{ id: number }>();
   return { ok: true, mensaje: 'Pago registrado ✅', id: r?.id };
 }

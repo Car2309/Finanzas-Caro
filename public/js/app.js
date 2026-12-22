@@ -377,6 +377,7 @@ const ACT = {
   nuevaComision: () => hojaComision(null),
   nuevaCuenta: () => hojaFormCuenta(null),
   cuenta: (id) => hojaCuenta(+id),
+  transferir: () => hojaTransferir(null),
   comision: (id) => hojaDetalleComision(+id),
   devolverComision: (id) => devolverComision(+id),
   vistaMovs(v) { S.vistaMovs = v; $('segGastos').classList.toggle('active', v === 'gastos'); $('segPapelera').classList.toggle('active', v === 'papelera'); pintarMovs(); },
@@ -437,7 +438,7 @@ function cargarInicio() {
   cargar('getAhorroResumen', {}, (a) => { if (a && !a.error) { S.ahorro = a; pintarTileAhorro(); } }, { persistir: true });
   cargar('getRacha', {}, (r) => { $('racha').innerHTML = r && r.dias >= 2 ? `<span class="racha">🔥 ${r.dias} días seguidos</span>` : ''; }, { persistir: true });
   cargar('getComisiones', {}, (k) => { if (k && k.comisiones) { S.comisiones = k; pintarAvisoComision(); } }, { persistir: true });
-  cargar('getCuentas', {}, (k) => { if (k && k.cuentas) { S.cuentas = k.cuentas; pintarAvisoTarjeta(); } }, { persistir: true });
+  cargar('getCuentas', {}, (k) => { if (k && k.cuentas) { S.cuentas = k.cuentas; pintarAvisoTarjeta(); pintarInicio(); } }, { persistir: true });
 }
 
 function pintarInicio() {
@@ -461,7 +462,27 @@ function pintarInicio() {
     ritmo = r.restante > 0 ? `${fmt(r.restante / dias)}/día · ${dias} ${dias === 1 ? 'día' : 'días'}` : `${dias} ${dias === 1 ? 'día' : 'días'} restantes`;
   }
   const oculto = S.privado ? ' blur' : '';
-  $('hero').innerHTML = `
+  const ctas = (S.cuentas || []).filter((k) => k.activa);
+  const ppal = ctas.find((k) => k.principal && k.saldo !== null);
+  if (ppal) {
+    const otras = ctas.filter((k) => k.id !== ppal.id && (k.saldo !== null || k.tipo === 'credito')).map((k) => {
+      const credito = k.tipo === 'credito';
+      const v = credito ? (k.cupo ? k.disponible : -k.usado) : k.saldo;
+      return `<div class="mc" data-act="cuenta" data-arg="${k.id}"><span>${esc(k.nombre)}${credito && k.cupo ? ' · disp.' : ''}</span><b class="num${oculto}${v < 0 ? ' neg' : ''}">${fmt(v)}</b></div>`;
+    }).join('');
+    $('hero').innerHTML = `
+    <div class="label" data-act="cuenta" data-arg="${ppal.id}"><span>${esc(ppal.nombre)}</span><span>Saldo</span></div>
+    <div class="big num${oculto} ${ppal.saldo < 0 ? 'neg' : ''}" data-act="cuenta" data-arg="${ppal.id}">${fmt(ppal.saldo)}</div>
+    ${otras ? `<div class="mini-cuentas">${otras}</div>` : ''}
+    <div class="queda"><span>Te queda este mes <b class="num ${r.restante < 0 ? 'neg' : ''}">${fmt(r.restante)}</b></span><span>${pct}% gastado</span></div>
+    <div class="bar"><i class="${clase}" style="width:${pct}%"></i></div>
+    <div class="sub"><span><b class="num" style="color:var(--text)">${fmt(r.gastoReal)}</b> de ${fmt(base)}</span><span class="num">${ritmo}</span></div>
+    <div class="rows">
+      <div class="row"><span>Ingresos</span><b class="num${oculto}">${fmt(r.ingreso)}</b></div>
+      <div class="row"><span>Ahorro del mes${r.ahorroEstimado ? ' (estimado)' : ''}</span><b class="num${oculto}">${fmt(r.ahorro)}</b></div>
+      ${r.retiro > 0 ? `<div class="row"><span>Retiro del ahorro</span><b class="num">${fmt(r.retiro)}</b></div>` : ''}
+    </div>`;
+  } else $('hero').innerHTML = `
     <div class="label"><span>Te queda</span><span>${pct}% gastado</span></div>
     <div class="big num ${r.restante < 0 ? 'neg' : ''}">${fmt(r.restante)}</div>
     <div class="bar"><i class="${clase}" style="width:${pct}%"></i></div>
@@ -590,7 +611,8 @@ function hojaGasto(g, { comisionId = null } = {}) {
   let bolsa = 'Viáticos';
   const ctas = (S.cuentas || []).filter((k) => k.activa || (g && k.id === g.cuentaId));
   const ultima = Number(localStorage.getItem('ultimaCuenta')) || null;
-  let cuentaSel = g ? (g.cuentaId ?? null) : (ctas.some((k) => k.id === ultima) ? ultima : null);
+  const ppalId = (ctas.find((k) => k.principal && k.activa) || {}).id ?? null;
+  let cuentaSel = g ? (g.cuentaId ?? null) : (ctas.some((k) => k.id === ultima) ? ultima : ppalId);
   let cuentaCambiada = false;
   const masUsada = categoriasOrdenadas()[0];
   let cat = g ? g.categoria : (masUsada && usoCategorias()[masUsada.nombre] ? masUsada.nombre : null);
@@ -1146,6 +1168,8 @@ function hojaIngreso(id) {
     <div class="field"><label>Concepto</label><input type="text" id="inC" value="${x ? esc(x.concepto) : ''}" placeholder="Ej. Prima, Bono, Nómina" autocomplete="off"></div>
     <div class="field"><label>Monto</label><input type="text" id="inM" data-monto inputmode="numeric" value="${x ? miles(x.monto) : ''}" placeholder="0"></div>
     <div class="field" id="inFechaF"><label>Fecha</label><input type="date" id="inF" value="${hoyISO()}"></div>
+    <div class="field" id="inDiaF"><label>Día en que llega</label><input type="number" id="inDia" min="1" max="31" inputmode="numeric" placeholder="1" value="${x && x.dia ? x.dia : ''}"></div>
+    ${selectorDinero('inCta', 'Llega a', x ? x.cuentaId ?? (cuentasDinero().find((k) => k.principal) || {}).id : (cuentasDinero().find((k) => k.principal) || {}).id)}
     <p class="hint" id="inNota">Cuenta desde ${esc(nombreMes(S.mes))}; los meses anteriores no cambian.</p>
     <button class="btn" id="inOk">Guardar</button>
     ${x ? `<button class="btn danger" id="inFin">Dejar de recibirlo desde ${esc(nombreMes(S.mes))}</button>` : ''}`, (h) => {
@@ -1153,6 +1177,7 @@ function hojaIngreso(id) {
       h.querySelectorAll('[data-t]').forEach((b) => b.classList.toggle('active', b.dataset.t === tipo));
       $('inFechaF').classList.toggle('hidden', tipo !== 'extra');
       $('inNota').classList.toggle('hidden', tipo !== 'recurrente');
+      $('inDiaF').classList.toggle('hidden', tipo !== 'recurrente' || !cuentasDinero().length);
     };
     pintar();
     h.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => { tipo = b.dataset.t; pintar(); }));
@@ -1161,8 +1186,9 @@ function hojaIngreso(id) {
       const monto = Number(soloDigitos($('inM').value));
       if (!concepto || !monto) { toast('Escribe concepto y monto.', true); return; }
       const r = tipo === 'extra'
-        ? await escribir($('inOk'), 'agregarIngresoExtra', { fecha: $('inF').value, concepto, monto })
-        : await escribir($('inOk'), 'guardarIngresoRecurrente', { id: x ? x.id : undefined, concepto, monto, desdeMes: isoDe(S.mes) });
+        ? await escribir($('inOk'), 'agregarIngresoExtra', { fecha: $('inF').value, concepto, monto, cuentaId: valorDinero('inCta') })
+        : await escribir($('inOk'), 'guardarIngresoRecurrente', { id: x ? x.id : undefined, concepto, monto, desdeMes: isoDe(S.mes),
+          ...(cuentasDinero().length ? { dia: $('inDia').value, cuentaId: valorDinero('inCta') } : {}) });
       if (r) { cerrarHoja(); refrescar(); }
     });
     if (x) {
@@ -1751,17 +1777,20 @@ function tarjetaCuenta(k) {
   } else if (credito) {
     cuerpo += `<div class="row" style="padding:2px 0 8px"><span>Deuda</span><b class="num">${fmt(k.usado)}</b></div>`;
   }
-  cuerpo += `<div class="row" style="padding:2px 0"><span>Este mes</span><b class="num">${fmt(k.cargosMes)}</b></div>`;
+  if (!credito && k.saldo !== null) cuerpo += `<div class="row" style="padding:2px 0 6px"><span>Saldo</span><b class="num big-saldo ${k.saldo < 0 ? 'neg' : ''}">${fmt(k.saldo)}</b></div>`;
+  cuerpo += `<div class="row" style="padding:2px 0"><span>Gastado este mes</span><b class="num">${fmt(k.cargosMes)}</b></div>`;
   const fechas = [k.proximoCorte ? `Corte ${esc(k.proximoCorteTxt.slice(0, 5))}` : '', k.proximoPago ? `Pago ${esc(k.proximoPagoTxt.slice(0, 5))} (${cuandoTxt(k.diasParaPago)})` : ''].filter(Boolean).join(' · ');
   return `<div class="card com-card${k.activa ? '' : ' archivada'}" data-act="cuenta" data-arg="${k.id}">
     <div class="com-head"><div><div class="t">${esc(k.nombre)}</div><div class="d">${esc([TIPOS_CUENTA[k.tipo], detalleCuenta(k)].filter(Boolean).join(' · '))}${fechas ? ' · ' + fechas : ''}</div></div>
-      <span class="com-estado${k.activa ? ' activa' : ''}">${k.activa ? (credito ? 'Crédito' : 'Activa') : 'Archivada'}</span></div>
+      <span class="com-estado${k.activa ? ' activa' : ''}">${k.activa ? (k.principal ? 'Principal' : credito ? 'Crédito' : 'Activa') : 'Archivada'}</span></div>
     ${cuerpo}</div>`;
 }
 function pintarCuentas() {
   const lista = S.cuentas || [];
-  $('cuentasLista').innerHTML = lista.length ? lista.map(tarjetaCuenta).join('')
-    : '<div class="card"><div class="empty">Agrega tus tarjetas y cuentas para saber con qué pagaste cada gasto.</div><button class="btn" data-act="nuevaCuenta" style="margin-top:12px">Agregar cuenta o tarjeta</button></div>';
+  const dinero = lista.filter((k) => k.activa && k.tipo !== 'credito');
+  $('cuentasLista').innerHTML = (dinero.length >= 2 ? '<button class="btn ghost" data-act="transferir" style="margin-bottom:12px">Pasar dinero entre cuentas</button>' : '')
+    + (lista.length ? lista.map(tarjetaCuenta).join('')
+    : '<div class="card"><div class="empty">Agrega tus tarjetas y cuentas para saber con qué pagaste cada gasto.</div><button class="btn" data-act="nuevaCuenta" style="margin-top:12px">Agregar cuenta o tarjeta</button></div>');
 }
 function pintarAvisoTarjeta() {
   const prox = (S.cuentas || []).filter((k) => k.activa && k.tipo === 'credito' && k.diasParaPago !== null && k.diasParaPago <= 3)
@@ -1781,7 +1810,7 @@ function hojaFormCuenta(k) {
     <div id="ctCredito">
       <div class="two">
         <div class="field"><label>Cupo</label><input type="text" id="ctCupo" data-monto inputmode="numeric" placeholder="0" value="${k && k.cupo ? miles(k.cupo) : ''}"></div>
-        <div class="field"><label>Ya usado hoy</label><input type="text" id="ctSaldo" data-monto inputmode="numeric" placeholder="0" value="${k && k.saldoInicial ? miles(k.saldoInicial) : ''}"></div>
+        <div class="field"><label>Ya usado hoy</label><input type="text" id="ctUsado" data-monto inputmode="numeric" placeholder="0" value="${k && k.tipo === 'credito' && k.saldoInicial ? miles(k.saldoInicial) : ''}"></div>
       </div>
       <div class="two">
         <div class="field"><label>Día de corte</label><input type="number" id="ctCorte" min="1" max="31" inputmode="numeric" placeholder="1–31" value="${k && k.diaCorte ? k.diaCorte : ''}"></div>
@@ -1789,15 +1818,22 @@ function hojaFormCuenta(k) {
       </div>
       <p class="hint">"Ya usado hoy" es la deuda que la tarjeta ya tenía antes de registrarla aquí.</p>
     </div>
+    <div id="ctDinero">
+      ${k && k.saldo !== null ? '' : `<div class="field"><label>Saldo hoy</label><input type="text" id="ctSaldo" data-monto inputmode="numeric" placeholder="0"></div>
+      <p class="hint">Lo que dice el banco hoy. Desde ahí la app suma ingresos y resta gastos. Si se descuadra, usa "Ajustar saldo".</p>`}
+      <label class="row" style="padding:8px 0"><span>Cuenta principal (su saldo sale grande en Inicio)</span><input type="checkbox" id="ctPpal"${k && k.principal ? ' checked' : ''}></label>
+    </div>
     <button class="btn" id="ctOk">${k ? 'Guardar cambios' : 'Crear'}</button>`, () => {
-    const verCredito = () => $('ctCredito').classList.toggle('hidden', $('ctTipo').value !== 'credito');
+    const verCredito = () => { const cr = $('ctTipo').value === 'credito'; $('ctCredito').classList.toggle('hidden', !cr); $('ctDinero').classList.toggle('hidden', cr); };
     verCredito();
     $('ctTipo').addEventListener('change', verCredito);
     if (!k) setTimeout(() => $('ctNombre').focus(), 250);
     $('ctOk').addEventListener('click', async () => {
       const params = { id: k ? k.id : undefined, nombre: $('ctNombre').value.trim(), tipo: $('ctTipo').value,
         banco: $('ctBanco').value.trim(), ultimos: $('ctUltimos').value.trim(),
-        cupo: soloDigitos($('ctCupo').value), saldoInicial: soloDigitos($('ctSaldo').value), diaCorte: $('ctCorte').value, diaPago: $('ctPago').value };
+        cupo: soloDigitos($('ctCupo').value), diaCorte: $('ctCorte').value, diaPago: $('ctPago').value, principal: $('ctPpal').checked };
+      const cr = params.tipo === 'credito';
+      params.saldoInicial = cr ? soloDigitos($('ctUsado').value) : $('ctSaldo') ? soloDigitos($('ctSaldo').value) : '';
       if (!params.nombre) { toast('Escribe un nombre.', true); return; }
       if (await escribir($('ctOk'), 'guardarCuenta', params)) { cerrarHoja(); refrescar(); }
     });
@@ -1819,7 +1855,7 @@ async function hojaCuenta(id) {
       <div class="amt num">${fmt(x.falta)}</div></div>`).join('') : '<div class="empty">Sin cuotas pendientes.</div>';
   const pagos = t.pagos.length ? t.pagos.map((x) => `
     <div class="item" data-pago="${x.id}"><div class="avatar">${icono('check')}</div>
-      <div class="body"><div class="t">Pago${x.nota ? ' · ' + esc(x.nota) : ''}</div><div class="d">${esc(x.fecha)}</div></div>
+      <div class="body"><div class="t">Pago${x.origen ? ' desde ' + esc(x.origen) : ''}${x.nota ? ' · ' + esc(x.nota) : ''}</div><div class="d">${esc(x.fecha)}</div></div>
       <div class="amt num pos">${fmt(x.monto)}</div></div>`).join('') : '<div class="empty">Aún no hay pagos registrados.</div>';
   const movs = t.movimientosMes.length ? t.movimientosMes.map((g) => `
     <div class="item"><div class="avatar">${avatarCat(g.categoria)}</div>
@@ -1827,6 +1863,19 @@ async function hojaCuenta(id) {
       <div class="amt num">${fmt(g.monto)}</div></div>`).join('') : '<div class="empty">Nada este mes.</div>';
   abrirHoja(`<h3>${esc(k.nombre)}</h3>
     <p class="lead">${esc([TIPOS_CUENTA[k.tipo], detalleCuenta(k)].filter(Boolean).join(' · '))}${k.activa ? '' : ' · archivada'}</p>
+    ${!credito && k.saldo !== null ? `<div class="card" style="margin:0 0 12px">
+      <div class="row"><span>Saldo</span><b class="num ${k.saldo < 0 ? 'neg' : ''}" style="font-size:20px">${fmt(k.saldo)}</b></div>
+      <div class="row"><span>Gastado este mes</span><b class="num">${fmt(k.cargosMes)}</b></div>
+      <p class="hint" style="margin:6px 0 0">Calculado desde el ${esc(k.saldoDesde)}${k.principal ? ' · también cuenta lo que no dice con qué se pagó' : ''}.</p>
+    </div>
+    <div class="btn-row"><button class="btn ghost" id="tjAjustar">Ajustar saldo</button><button class="btn ghost" id="tjTransf">Pasar dinero</button></div>
+    ${t.transferencias.length ? `<div class="card-title" style="margin-top:16px"><h2>Transferencias</h2></div><div class="card menu" style="margin:0 0 6px">${t.transferencias.map((x) => `
+      <div class="item" data-transf="${x.id}"><div class="avatar">${icono(x.entra ? 'left' : 'right')}</div>
+        <div class="body"><div class="t">${x.entra ? 'De ' + esc(x.origen) : 'A ' + esc(x.destino)}${x.nota ? ' · ' + esc(x.nota) : ''}</div><div class="d">${esc(x.fecha)}</div></div>
+        <div class="amt num ${x.entra ? 'pos' : ''}">${x.entra ? '+' : '−'}${fmt(x.monto)}</div></div>`).join('')}</div><p class="hint">Toca una para eliminarla.</p>` : ''}
+    ${t.pagos.length ? `<div class="card-title" style="margin-top:10px"><h2>Pagos de tarjeta</h2></div><div class="card menu" style="margin:0 0 6px">${t.pagos.map((x) => `
+      <div class="item"><div class="avatar">${icono('card')}</div><div class="body"><div class="t">A ${esc(x.tarjeta)}</div><div class="d">${esc(x.fecha)}</div></div>
+        <div class="amt num">−${fmt(x.monto)}</div></div>`).join('')}</div>` : ''}` : ''}
     ${credito ? `<div class="card" style="margin:0 0 12px">
       ${k.cupo ? `<div class="row"><span>Cupo</span><b class="num">${fmt(k.cupo)}</b></div>` : ''}
       <div class="row"><span>Usado</span><b class="num">${fmt(k.usado)}</b></div>
@@ -1839,7 +1888,7 @@ async function hojaCuenta(id) {
     <div class="card-title" style="margin-top:16px"><h2>Cuotas pendientes</h2></div><div class="card menu" style="margin:0 0 6px">${compras}</div>
     ${pendientes.length ? '<p class="hint">Toca una compra para quitar sus cuotas futuras o borrarla.</p>' : ''}
     <div class="card-title" style="margin-top:10px"><h2>Pagos</h2></div><div class="card menu" style="margin:0 0 6px">${pagos}</div>
-    ${t.pagos.length ? '<p class="hint">Toca un pago para eliminarlo.</p>' : ''}` : `<div class="card" style="margin:0 0 12px"><div class="row"><span>Gastado este mes</span><b class="num">${fmt(k.cargosMes)}</b></div></div>`}
+    ${t.pagos.length ? '<p class="hint">Toca un pago para eliminarlo.</p>' : ''}` : k.saldo !== null ? '' : `<div class="card" style="margin:0 0 12px"><div class="row"><span>Gastado este mes</span><b class="num">${fmt(k.cargosMes)}</b></div></div>`}
     <div class="card-title" style="margin-top:10px"><h2>Este mes</h2></div><div class="card menu" style="margin:0 0 12px">${movs}</div>
     <button class="btn ghost" id="tjEditar">Editar</button>
     <button class="btn ${k.activa ? 'danger' : 'ghost'}" id="tjArchivar">${k.activa ? 'Archivar' : 'Volver a activar'}</button>`, (h) => {
@@ -1855,6 +1904,18 @@ async function hojaCuenta(id) {
         }
       }));
     }
+    if (!credito && k.saldo !== null) {
+      $('tjAjustar').addEventListener('click', () => hojaAjustarSaldo(k));
+      $('tjTransf').addEventListener('click', () => hojaTransferir(k));
+      h.querySelectorAll('[data-transf]').forEach((el) => el.addEventListener('click', async () => {
+        const tid = +el.dataset.transf;
+        if (!(await confirmar('¿Eliminar esta transferencia?', 'Los saldos de las dos cuentas vuelven a como estaban.', { ok: 'Eliminar', peligro: true }))) return;
+        if (await escribir(null, 'eliminarTransferencia', { id: tid })) {
+          refrescar();
+          toastAccion('Transferencia eliminada', 'Deshacer', async () => { if (await escribir(null, 'restaurarTransferencia', { id: tid })) refrescar(); });
+        }
+      }));
+    }
     $('tjEditar').addEventListener('click', () => hojaFormCuenta(k));
     $('tjArchivar').addEventListener('click', async () => {
       if (k.activa && !(await confirmar('¿Archivar esta cuenta?', 'Deja de salir al registrar gastos. Sus gastos y cuotas se conservan.', { ok: 'Archivar', peligro: true }))) return;
@@ -1866,14 +1927,15 @@ async function hojaCuenta(id) {
 function hojaPagoTarjeta(k) {
   abrirHoja(`<h3>Pago a ${esc(k.nombre)}</h3>
     <div class="amount"><span>$</span><input id="ptMonto" data-monto inputmode="numeric" placeholder="0" value="${k.cargosMes > 0 ? miles(k.cargosMes) : ''}"></div>
+    ${selectorDinero('ptOrigen', 'Sale de', (cuentasDinero().find((x) => x.principal) || {}).id)}
     <div class="field"><label>Fecha</label><input type="date" id="ptFecha" value="${hoyISO()}"></div>
     <div class="field"><label>Nota</label><input type="text" id="ptNota" placeholder="Opcional" autocomplete="off"></div>
-    <p class="hint">El pago libera cupo. No cuenta como gasto: lo que compraste ya se contó.</p>
+    <p class="hint">El pago libera cupo y baja el saldo de la cuenta de donde sale. No cuenta como gasto: lo que compraste ya se contó.</p>
     <button class="btn" id="ptOk">Registrar pago</button>`, () => {
     $('ptOk').addEventListener('click', async () => {
       const monto = soloDigitos($('ptMonto').value);
       if (!Number(monto)) { toast('Escribe el monto.', true); return; }
-      if (await escribir($('ptOk'), 'registrarPagoTarjeta', { cuentaId: k.id, monto, fecha: $('ptFecha').value, nota: $('ptNota').value.trim() })) {
+      if (await escribir($('ptOk'), 'registrarPagoTarjeta', { cuentaId: k.id, monto, fecha: $('ptFecha').value, nota: $('ptNota').value.trim(), origenId: valorDinero('ptOrigen') })) {
         vibrar(40); cerrarHoja(); lanzarConfeti(); refrescar();
       }
     });
@@ -1901,5 +1963,61 @@ function hojaCompraCuotas(k, x) {
     };
     $('ccFuturas').addEventListener('click', () => quitar(false));
     $('ccBorrar').addEventListener('click', () => quitar(true));
+  });
+}
+
+// ---------------------------------------------------------------- saldos por cuenta (app de Caro)
+const cuentasDinero = () => (S.cuentas || []).filter((k) => k.activa && k.tipo !== 'credito');
+/** Select de cuentas de dinero; no se muestra si no hay ninguna. */
+function selectorDinero(id, etiqueta, elegida) {
+  const ctas = cuentasDinero();
+  if (!ctas.length) return '';
+  return `<div class="field"><label>${esc(etiqueta)}</label><select id="${id}">${ctas.map((k) => `<option value="${k.id}"${k.id === elegida ? ' selected' : ''}>${esc(k.nombre)}${k.principal ? ' (principal)' : ''}</option>`).join('')}<option value=""${elegida ? '' : ' selected'}>Ninguna de mis cuentas</option></select></div>`;
+}
+const valorDinero = (id) => ($(id) ? $(id).value : undefined);
+
+function hojaAjustarSaldo(k) {
+  abrirHoja(`<h3>Ajustar saldo de ${esc(k.nombre)}</h3>
+    <p class="lead">Escribe lo que dice el banco ahora. La app sigue contando desde aquí.</p>
+    <div class="amount"><span>$</span><input id="ajMonto" data-monto inputmode="numeric" placeholder="0" value="${miles(Math.max(0, k.saldo))}"></div>
+    <button class="btn" id="ajOk">Guardar saldo</button>`, () => {
+    $('ajOk').addEventListener('click', async () => {
+      const saldo = soloDigitos($('ajMonto').value);
+      if (saldo === '') { toast('Escribe el saldo.', true); return; }
+      const r = await escribir($('ajOk'), 'ajustarSaldo', { id: k.id, saldo });
+      if (r) {
+        cerrarHoja(); refrescar();
+        toastAccion('Saldo ajustado', 'Deshacer', async () => {
+          if (await escribir(null, 'restaurarSaldoCuenta', { id: k.id, ...r.previo })) refrescar();
+        });
+      }
+    });
+  });
+}
+
+function hojaTransferir(desde) {
+  const ctas = cuentasDinero();
+  if (ctas.length < 2) { toast('Necesitas al menos dos cuentas que no sean de crédito.', true); return; }
+  const origen = desde ? desde.id : (ctas.find((k) => k.principal) || ctas[0]).id;
+  const destino = (ctas.find((k) => k.id !== origen) || {}).id;
+  const opciones = (sel) => ctas.map((k) => `<option value="${k.id}"${k.id === sel ? ' selected' : ''}>${esc(k.nombre)}</option>`).join('');
+  abrirHoja(`<h3>Pasar dinero</h3>
+    <div class="amount"><span>$</span><input id="trMonto" data-monto inputmode="numeric" placeholder="0"></div>
+    <div class="two">
+      <div class="field"><label>Sale de</label><select id="trO">${opciones(origen)}</select></div>
+      <div class="field"><label>Llega a</label><select id="trD">${opciones(destino)}</select></div>
+    </div>
+    <div class="field"><label>Fecha</label><input type="date" id="trF" value="${hoyISO()}"></div>
+    <div class="field"><label>Nota</label><input type="text" id="trN" placeholder="Opcional" autocomplete="off"></div>
+    <p class="hint">No es gasto ni ingreso: solo mueve el saldo entre tus cuentas.</p>
+    <button class="btn" id="trOk">Pasar</button>`, () => {
+    setTimeout(() => $('trMonto').focus(), 250);
+    $('trOk').addEventListener('click', async () => {
+      const monto = soloDigitos($('trMonto').value);
+      if (!Number(monto)) { toast('Escribe el monto.', true); return; }
+      if (await escribir($('trOk'), 'transferir', { origenId: $('trO').value, destinoId: $('trD').value, monto, fecha: $('trF').value, nota: $('trN').value.trim() })) {
+        vibrar(30); cerrarHoja(); refrescar();
+      }
+    });
   });
 }

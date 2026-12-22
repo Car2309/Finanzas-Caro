@@ -7,7 +7,7 @@ import {
   abrDeMes, MESES_FUTUROS, VENTANA_MESES, fechaValida, formatoFecha, mesDe, mesValido, resolverMes, sumarMeses, ventana,
 } from './fechas';
 import { ACCIONES_COMISIONES_QUE_ESCRIBEN, accionComision } from './comisiones';
-import { ACCIONES_CUENTAS_QUE_ESCRIBEN, accionCuenta, crearCompraCuotas, leerCuenta } from './cuentas';
+import { ACCIONES_CUENTAS_QUE_ESCRIBEN, accionCuenta, crearCompraCuotas, leerCuenta, leerCuentaDinero } from './cuentas';
 import { borrarSuscripcion, getAvisos, getResumenAtajo, guardarAviso, guardarSuscripcion, probarNotificacion } from './avisos';
 
 export interface Ctx {
@@ -741,18 +741,18 @@ async function getIngresos(c: Ctx, mesAbr: unknown) {
   const [rec, ext] = await c.db.batch([
     c.db
       .prepare(
-        `SELECT id, concepto, monto, desde_mes, hasta_mes FROM ingresos_recurrentes
+        `SELECT id, concepto, monto, desde_mes, hasta_mes, dia, cuenta_id FROM ingresos_recurrentes
           WHERE desde_mes <= ?1 AND (hasta_mes IS NULL OR hasta_mes >= ?1) ORDER BY id`,
       )
       .bind(mes),
     c.db
-      .prepare('SELECT id, fecha, concepto, monto FROM ingresos_extra WHERE eliminado_en IS NULL AND fecha BETWEEN ?1 AND ?2 ORDER BY fecha, id')
+      .prepare('SELECT id, fecha, concepto, monto, cuenta_id FROM ingresos_extra WHERE eliminado_en IS NULL AND fecha BETWEEN ?1 AND ?2 ORDER BY fecha, id')
       .bind(...rangoMes(mes)),
   ]);
-  const recurrentes = (rec.results as { id: number; concepto: string; monto: number; desde_mes: string; hasta_mes: string | null }[])
-    .map((r) => ({ id: r.id, concepto: r.concepto, monto: r.monto, desdeMes: r.desde_mes, hastaMes: r.hasta_mes }));
-  const extras = (ext.results as { id: number; fecha: string; concepto: string; monto: number }[])
-    .map((e) => ({ id: e.id, fecha: formatoFecha(e.fecha), fechaISO: e.fecha, concepto: e.concepto, monto: e.monto }));
+  const recurrentes = (rec.results as { id: number; concepto: string; monto: number; desde_mes: string; hasta_mes: string | null; dia: number | null; cuenta_id: number | null }[])
+    .map((r) => ({ id: r.id, concepto: r.concepto, monto: r.monto, desdeMes: r.desde_mes, hastaMes: r.hasta_mes, dia: r.dia, cuentaId: r.cuenta_id }));
+  const extras = (ext.results as { id: number; fecha: string; concepto: string; monto: number; cuenta_id: number | null }[])
+    .map((e) => ({ id: e.id, fecha: formatoFecha(e.fecha), fechaISO: e.fecha, concepto: e.concepto, monto: e.monto, cuentaId: e.cuenta_id }));
   const total = recurrentes.reduce((s, r) => s + r.monto, 0) + extras.reduce((s, e) => s + e.monto, 0);
   return { mes, recurrentes, extras, total };
 }
@@ -767,9 +767,11 @@ async function agregarIngresoExtra(c: Ctx, p: P): Promise<Ok | Fallo> {
     if (!fechaValida(p.fecha)) return fallo('La fecha no es válida.');
     fecha = p.fecha;
   }
+  const cuenta = await leerCuentaDinero(c, p.cuentaId);
+  if (cuenta && 'ok' in cuenta) return cuenta;
   const r = await c.db
-    .prepare('INSERT INTO ingresos_extra (fecha, concepto, monto) VALUES (?1, ?2, ?3) RETURNING id')
-    .bind(fecha, concepto, m)
+    .prepare('INSERT INTO ingresos_extra (fecha, concepto, monto, cuenta_id, creado_en) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id')
+    .bind(fecha, concepto, m, cuenta ? cuenta.id : null, ahoraISO())
     .first<{ id: number }>();
   return { ok: true, mensaje: 'Ingreso registrado ✅', id: r?.id };
 }
@@ -792,28 +794,39 @@ async function guardarIngresoRecurrente(c: Ctx, p: P): Promise<Ok | Fallo> {
   if (isNaN(m) || m <= 0) return fallo('El monto no es válido.');
   const desde = p.desdeMes === undefined ? mesActual(c) : p.desdeMes;
   if (!mesValido(desde)) return fallo('El mes no es válido (usa AAAA-MM).');
+  // Día en que llega y cuenta a la que llega (para el saldo de las cuentas). undefined = no cambiar.
+  let dia: number | null | undefined;
+  if (p.dia !== undefined) {
+    dia = p.dia === null || p.dia === '' ? null : entero(p.dia);
+    if (dia !== null && !(dia >= 1 && dia <= 31)) return fallo('El día va de 1 a 31.');
+  }
+  const cuenta = await leerCuentaDinero(c, p.cuentaId);
+  if (cuenta && 'ok' in cuenta) return cuenta;
+  const cuentaId = cuenta === undefined ? undefined : cuenta ? cuenta.id : null;
 
   if (p.id === undefined || p.id === null || p.id === '') {
     const concepto = texto(p.concepto, 120);
     if (!concepto) return fallo('Escribe un concepto.');
-    await c.db.prepare('INSERT INTO ingresos_recurrentes (concepto, monto, desde_mes) VALUES (?1, ?2, ?3)').bind(concepto, m, desde).run();
+    await c.db.prepare('INSERT INTO ingresos_recurrentes (concepto, monto, desde_mes, dia, cuenta_id) VALUES (?1, ?2, ?3, ?4, ?5)')
+      .bind(concepto, m, desde, dia ?? null, cuentaId ?? null).run();
     return { ok: true, mensaje: 'Ingreso recurrente creado ✅' };
   }
 
   const viejo = await c.db
     .prepare('SELECT * FROM ingresos_recurrentes WHERE id = ?1')
     .bind(entero(p.id))
-    .first<{ id: number; concepto: string; desde_mes: string; hasta_mes: string | null }>();
+    .first<{ id: number; concepto: string; desde_mes: string; hasta_mes: string | null; dia: number | null; cuenta_id: number | null }>();
   if (!viejo) return fallo('No encontré ese ingreso.');
+  const nDia = dia === undefined ? viejo.dia : dia, nCuenta = cuentaId === undefined ? viejo.cuenta_id : cuentaId;
   const concepto = p.concepto !== undefined ? texto(p.concepto, 120) || viejo.concepto : viejo.concepto;
   if (desde <= viejo.desde_mes) {
-    await c.db.prepare('UPDATE ingresos_recurrentes SET concepto = ?2, monto = ?3 WHERE id = ?1').bind(viejo.id, concepto, m).run();
+    await c.db.prepare('UPDATE ingresos_recurrentes SET concepto = ?2, monto = ?3, dia = ?4, cuenta_id = ?5 WHERE id = ?1').bind(viejo.id, concepto, m, nDia, nCuenta).run();
   } else {
     await c.db.batch([
       c.db.prepare('UPDATE ingresos_recurrentes SET hasta_mes = ?2 WHERE id = ?1').bind(viejo.id, sumarMeses(desde, -1)),
       c.db
-        .prepare('INSERT INTO ingresos_recurrentes (concepto, monto, desde_mes, hasta_mes) VALUES (?1, ?2, ?3, ?4)')
-        .bind(concepto, m, desde, viejo.hasta_mes),
+        .prepare('INSERT INTO ingresos_recurrentes (concepto, monto, desde_mes, hasta_mes, dia, cuenta_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
+        .bind(concepto, m, desde, viejo.hasta_mes, nDia, nCuenta),
     ]);
   }
   return { ok: true, mensaje: 'Ingreso actualizado desde ' + desde + ' ✅' };
