@@ -1,10 +1,10 @@
-// Service Worker — Finanzas
-// Guarda el "cascarón" de la app (HTML/CSS/JS/íconos) y lo entrega AL INSTANTE desde el celular,
-// sin esperar a la red (con señal mala la app abría lento). En segundo plano trae la versión nueva
-// para la próxima vez. Al cambiar CACHE_NAME en un despliegue, la app se recarga sola con la nueva.
-// Los datos (POST /api) no pasan por aquí: app.js guarda la última copia y una cola de gastos.
+// Service Worker â€” Finanzas
+// Guarda el "cascarÃ³n" de la app (HTML/CSS/JS/Ã­conos) y lo entrega AL INSTANTE desde el celular,
+// sin esperar a la red (con seÃ±al mala la app abrÃ­a lento). En segundo plano trae la versiÃ³n nueva
+// para la prÃ³xima vez. Al cambiar CACHE_NAME en un despliegue, la app se recarga sola con la nueva.
+// Los datos (POST /api) no pasan por aquÃ­: app.js guarda la Ãºltima copia y una cola de gastos.
 
-const CACHE_NAME = 'finanzas-caro-v2';
+const CACHE_NAME = 'finanzas-caro-v3';
 const ASSETS = [
   './',
   './css/app.css',
@@ -19,7 +19,7 @@ const ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    // cache: 'reload' para no guardar una copia vieja del caché HTTP del navegador.
+    // cache: 'reload' para no guardar una copia vieja del cachÃ© HTTP del navegador.
     caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
   );
   self.skipWaiting();
@@ -37,13 +37,13 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // Solo controlamos el cascarón de la app (GET, mismo origen).
+  // Solo controlamos el cascarÃ³n de la app (GET, mismo origen).
   // Las llamadas a la API (POST /api) pasan de largo, siempre por red.
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) {
     return;
   }
 
-  // Copia guardada primero (abre al instante aunque no haya señal) y se actualiza en segundo plano.
+  // Copia guardada primero (abre al instante aunque no haya seÃ±al) y se actualiza en segundo plano.
   // ignoreSearch: './?nuevo=1' o '/icon-192.png?v=2' usan la misma copia.
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
@@ -62,7 +62,7 @@ self.addEventListener('fetch', (event) => {
 });
 
 // ---------------------------------------------------------------- notificaciones push
-// El Worker envía { title, body, tag, url, badge } cifrado; aquí se muestra.
+// El Worker envÃ­a { title, body, tag, url, badge } cifrado; aquÃ­ se muestra.
 self.addEventListener('push', (event) => {
   let d = {};
   try { d = event.data ? event.data.json() : {}; } catch (e) { d = { body: event.data && event.data.text() }; }
@@ -75,7 +75,7 @@ self.addEventListener('push', (event) => {
       data: { url: d.url || './' },
     }),
   ];
-  // Número en el ícono (fijos pendientes cuyo día ya llegó).
+  // NÃºmero en el Ã­cono (fijos pendientes cuyo dÃ­a ya llegÃ³).
   if (typeof d.badge === 'number' && self.navigator.setAppBadge) {
     tareas.push(d.badge > 0 ? self.navigator.setAppBadge(d.badge) : self.navigator.clearAppBadge());
   }

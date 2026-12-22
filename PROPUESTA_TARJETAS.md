@@ -97,3 +97,10 @@ lectura de hoy se mantengan. Revisión en vista móvil.
 - Las demás cuentas salen pequeñas en Inicio (las tarjetas con su disponible); "Te queda este mes" queda como línea.
 - Pagos de tarjeta eligen de qué cuenta salen; "Pasar dinero" mueve saldo entre cuentas; los ingresos
   eligen a qué cuenta llegan (y los mensuales, qué día).
+
+## Ajuste: la principal es el "Te queda" (aprobado)
+
+- La cuenta principal no tiene saldo propio: su saldo es el "Te queda" de Inicio (ingresos del mes − gastos).
+- Gastos con la principal o sin cuenta lo bajan. Con tarjeta de crédito solo gastan cupo; con otra cuenta bajan esa cuenta.
+- Pagar la tarjeta desde la principal (o sin decir de dónde) baja el "Te queda" y libera cupo.
+- Los presupuestos por categoría siguen contando todos los gastos, también los de tarjeta.

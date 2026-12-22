@@ -201,7 +201,7 @@ function gastosPendientes() {
   return leerCola().filter((x) => x.action === 'registrarGasto').map((x) => {
     const d = x.params.datos;
     return {
-      id: 'p' + x.ts, pendiente: true, fechaISO: d.fecha, categoria: d.categoria, descripcion: d.descripcion || '',
+      id: 'p' + x.ts, pendiente: true, fechaISO: d.fecha, categoria: d.categoria, descripcion: d.descripcion || '', cuentaId: Number(d.cuentaId) || null,
       monto: (d.tipo === 'reembolso' ? -1 : 1) * (Number(d.cuotas) > 1 ? Number(d.valorCuota) || Math.floor(Number(d.monto) / Number(d.cuotas)) : Number(d.monto)),
     };
   });
@@ -456,28 +456,35 @@ function pintarInicio() {
   const base = (r.planeado || 0) + (r.retiro || 0);
   const pct = base > 0 ? Math.min(100, Math.round((r.gastoReal / base) * 100)) : 0;
   const clase = r.restante < 0 ? 'bad' : pct >= 85 ? 'warn' : '';
-  let ritmo = '';
-  if (esMesActual()) {
+  const ritmoDe = (v) => {
+    if (!esMesActual()) return '';
     const dias = diasDelMes(S.mes) - new Date().getDate() + 1;
-    ritmo = r.restante > 0 ? `${fmt(r.restante / dias)}/día · ${dias} ${dias === 1 ? 'día' : 'días'}` : `${dias} ${dias === 1 ? 'día' : 'días'} restantes`;
-  }
+    return v > 0 ? `${fmt(v / dias)}/día · ${dias} ${dias === 1 ? 'día' : 'días'}` : `${dias} ${dias === 1 ? 'día' : 'días'} restantes`;
+  };
+  const ritmo = ritmoDe(r.restante);
   const oculto = S.privado ? ' blur' : '';
   const ctas = (S.cuentas || []).filter((k) => k.activa);
-  const ppal = ctas.find((k) => k.principal && k.saldo !== null);
-  if (ppal) {
-    const otras = ctas.filter((k) => k.id !== ppal.id && (k.saldo !== null || k.tipo === 'credito')).map((k) => {
+  if (ctas.length && r.principal) {
+    // La cuenta principal es el "Te queda": lo pagado con otras cuentas o tarjetas no lo baja.
+    const ppal = ctas.find((k) => k.principal);
+    const esDeOtra = (g) => g.cuentaId && (!ppal || g.cuentaId !== ppal.id);
+    const pendPpal = pend.filter((g) => !esDeOtra(g)).reduce((t, g) => t + g.monto, 0);
+    const queda = r.principal.restante - pendPpal;
+    const fueraTxt = r.principal.gastosOtras + pend.filter(esDeOtra).reduce((t, g) => t + g.monto, 0);
+    const otras = ctas.filter((k) => !k.principal && (k.saldo !== null || k.tipo === 'credito')).map((k) => {
       const credito = k.tipo === 'credito';
       const v = credito ? (k.cupo ? k.disponible : -k.usado) : k.saldo;
       return `<div class="mc" data-act="cuenta" data-arg="${k.id}"><span>${esc(k.nombre)}${credito && k.cupo ? ' · disp.' : ''}</span><b class="num${oculto}${v < 0 ? ' neg' : ''}">${fmt(v)}</b></div>`;
     }).join('');
     $('hero').innerHTML = `
-    <div class="label" data-act="cuenta" data-arg="${ppal.id}"><span>${esc(ppal.nombre)}</span><span>Saldo</span></div>
-    <div class="big num${oculto} ${ppal.saldo < 0 ? 'neg' : ''}" data-act="cuenta" data-arg="${ppal.id}">${fmt(ppal.saldo)}</div>
+    <div class="label"${ppal ? ` data-act="cuenta" data-arg="${ppal.id}"` : ''}><span>Te queda · ${esc(ppal ? ppal.nombre : 'Cuenta principal')}</span><span>${pct}% gastado</span></div>
+    <div class="big num ${queda < 0 ? 'neg' : ''}">${fmt(queda)}</div>
     ${otras ? `<div class="mini-cuentas">${otras}</div>` : ''}
-    <div class="queda"><span>Te queda este mes <b class="num ${r.restante < 0 ? 'neg' : ''}">${fmt(r.restante)}</b></span><span>${pct}% gastado</span></div>
     <div class="bar"><i class="${clase}" style="width:${pct}%"></i></div>
-    <div class="sub"><span><b class="num" style="color:var(--text)">${fmt(r.gastoReal)}</b> de ${fmt(base)}</span><span class="num">${ritmo}</span></div>
+    <div class="sub"><span><b class="num" style="color:var(--text)">${fmt(r.gastoReal)}</b> de ${fmt(base)}</span><span class="num">${ritmoDe(queda)}</span></div>
     <div class="rows">
+      ${fueraTxt ? `<div class="row"><span>Con tarjetas y otras cuentas</span><b class="num">${fmt(fueraTxt)}</b></div>` : ''}
+      ${r.principal.pagosTarjeta ? `<div class="row"><span>Pagos de tarjeta</span><b class="num">${fmt(r.principal.pagosTarjeta)}</b></div>` : ''}
       <div class="row"><span>Ingresos</span><b class="num${oculto}">${fmt(r.ingreso)}</b></div>
       <div class="row"><span>Ahorro del mes${r.ahorroEstimado ? ' (estimado)' : ''}</span><b class="num${oculto}">${fmt(r.ahorro)}</b></div>
       ${r.retiro > 0 ? `<div class="row"><span>Retiro del ahorro</span><b class="num">${fmt(r.retiro)}</b></div>` : ''}
@@ -1819,12 +1826,17 @@ function hojaFormCuenta(k) {
       <p class="hint">"Ya usado hoy" es la deuda que la tarjeta ya tenía antes de registrarla aquí.</p>
     </div>
     <div id="ctDinero">
-      ${k && k.saldo !== null ? '' : `<div class="field"><label>Saldo hoy</label><input type="text" id="ctSaldo" data-monto inputmode="numeric" placeholder="0"></div>
-      <p class="hint">Lo que dice el banco hoy. Desde ahí la app suma ingresos y resta gastos. Si se descuadra, usa "Ajustar saldo".</p>`}
-      <label class="row" style="padding:8px 0"><span>Cuenta principal (su saldo sale grande en Inicio)</span><input type="checkbox" id="ctPpal"${k && k.principal ? ' checked' : ''}></label>
+      <label class="row" style="padding:8px 0"><span>Es mi cuenta principal (su "Te queda" sale grande en Inicio)</span><input type="checkbox" id="ctPpal"${k && k.principal ? ' checked' : ''}></label>
+      ${k && k.saldo !== null ? '' : `<div id="ctSaldoBox"><div class="field"><label>Saldo hoy</label><input type="text" id="ctSaldo" data-monto inputmode="numeric" placeholder="0"></div>
+      <p class="hint">Lo que dice el banco hoy. Desde ahí la app suma lo que entra y resta lo que pagues con ella. Si se descuadra, usa "Ajustar saldo".</p></div>`}
     </div>
     <button class="btn" id="ctOk">${k ? 'Guardar cambios' : 'Crear'}</button>`, () => {
-    const verCredito = () => { const cr = $('ctTipo').value === 'credito'; $('ctCredito').classList.toggle('hidden', !cr); $('ctDinero').classList.toggle('hidden', cr); };
+    const verCredito = () => {
+      const cr = $('ctTipo').value === 'credito';
+      $('ctCredito').classList.toggle('hidden', !cr); $('ctDinero').classList.toggle('hidden', cr);
+      if ($('ctSaldoBox')) $('ctSaldoBox').classList.toggle('hidden', $('ctPpal').checked);
+    };
+    $('ctPpal').addEventListener('change', verCredito);
     verCredito();
     $('ctTipo').addEventListener('change', verCredito);
     if (!k) setTimeout(() => $('ctNombre').focus(), 250);
@@ -1863,6 +1875,7 @@ async function hojaCuenta(id) {
       <div class="amt num">${fmt(g.monto)}</div></div>`).join('') : '<div class="empty">Nada este mes.</div>';
   abrirHoja(`<h3>${esc(k.nombre)}</h3>
     <p class="lead">${esc([TIPOS_CUENTA[k.tipo], detalleCuenta(k)].filter(Boolean).join(' · '))}${k.activa ? '' : ' · archivada'}</p>
+    ${k.principal ? `<p class="hint" style="margin:0 0 12px">Es tu cuenta principal: su saldo es el "Te queda" de Inicio. Lo que pagues con ella o sin decir cuenta lo baja; lo que pagues con tarjeta solo gasta cupo hasta que pagues la tarjeta.</p>` : ''}
     ${!credito && k.saldo !== null ? `<div class="card" style="margin:0 0 12px">
       <div class="row"><span>Saldo</span><b class="num ${k.saldo < 0 ? 'neg' : ''}" style="font-size:20px">${fmt(k.saldo)}</b></div>
       <div class="row"><span>Gastado este mes</span><b class="num">${fmt(k.cargosMes)}</b></div>
@@ -1930,7 +1943,7 @@ function hojaPagoTarjeta(k) {
     ${selectorDinero('ptOrigen', 'Sale de', (cuentasDinero().find((x) => x.principal) || {}).id)}
     <div class="field"><label>Fecha</label><input type="date" id="ptFecha" value="${hoyISO()}"></div>
     <div class="field"><label>Nota</label><input type="text" id="ptNota" placeholder="Opcional" autocomplete="off"></div>
-    <p class="hint">El pago libera cupo y baja el saldo de la cuenta de donde sale. No cuenta como gasto: lo que compraste ya se contó.</p>
+    <p class="hint">El pago libera cupo y baja el saldo de la cuenta de donde sale (si es la principal, baja tu "Te queda").</p>
     <button class="btn" id="ptOk">Registrar pago</button>`, () => {
     $('ptOk').addEventListener('click', async () => {
       const monto = soloDigitos($('ptMonto').value);
@@ -1972,7 +1985,9 @@ const cuentasDinero = () => (S.cuentas || []).filter((k) => k.activa && k.tipo !
 function selectorDinero(id, etiqueta, elegida) {
   const ctas = cuentasDinero();
   if (!ctas.length) return '';
-  return `<div class="field"><label>${esc(etiqueta)}</label><select id="${id}">${ctas.map((k) => `<option value="${k.id}"${k.id === elegida ? ' selected' : ''}>${esc(k.nombre)}${k.principal ? ' (principal)' : ''}</option>`).join('')}<option value=""${elegida ? '' : ' selected'}>Ninguna de mis cuentas</option></select></div>`;
+  // Vacío = la cuenta principal (el "Te queda" de Inicio), exista o no como cuenta registrada.
+  const hayPpal = ctas.some((k) => k.principal);
+  return `<div class="field"><label>${esc(etiqueta)}</label><select id="${id}">${hayPpal ? '' : `<option value=""${elegida ? '' : ' selected'}>Cuenta principal</option>`}${ctas.map((k) => `<option value="${k.id}"${k.id === elegida ? ' selected' : ''}>${esc(k.nombre)}${k.principal ? ' (principal)' : ''}</option>`).join('')}</select></div>`;
 }
 const valorDinero = (id) => ($(id) ? $(id).value : undefined);
 

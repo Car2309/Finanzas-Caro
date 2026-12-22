@@ -148,7 +148,10 @@ export async function getResumenMes(c: Ctx, mesAbr: unknown) {
   if (!mes) return { error: 'No encontré los datos de ese mes en Resumen.' };
   const [desde, hasta] = rangoMes(mes);
 
-  const [ing, aho, gas, cats] = await c.db.batch([
+  // "Te queda" de la cuenta principal (app de Caro): lo pagado con otras cuentas o tarjetas no resta;
+  // sí restan los pagos de tarjeta y transferencias que salen de la principal (o sin cuenta de origen).
+  const PPAL = 'SELECT id FROM cuentas WHERE principal = 1';
+  const [ing, aho, gas, cats, fuera] = await c.db.batch([
     sqlIngresoMes(c.db, mes),
     c.db.prepare('SELECT mes, aportado, retiro FROM ahorro WHERE mes <= ?1 ORDER BY mes DESC LIMIT 1').bind(mes),
     c.db
@@ -164,6 +167,24 @@ export async function getResumenMes(c: Ctx, mesAbr: unknown) {
           ORDER BY valor DESC, c.orden`,
       )
       .bind(desde, hasta),
+    c.db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM cuentas WHERE activa = 1) AS cuentas,
+           (SELECT COALESCE(SUM(monto), 0) FROM gastos WHERE eliminado_en IS NULL AND fecha BETWEEN ?1 AND ?2
+              AND cuenta_id IS NOT NULL AND cuenta_id NOT IN (${PPAL})) AS gastos_otras,
+           (SELECT COALESCE(SUM(monto), 0) FROM pagos_tarjeta WHERE eliminado_en IS NULL AND fecha BETWEEN ?1 AND ?2
+              AND (origen_id IS NULL OR origen_id IN (${PPAL}))) AS pagos,
+           (SELECT COALESCE(SUM(monto), 0) FROM transferencias WHERE eliminado_en IS NULL AND fecha BETWEEN ?1 AND ?2
+              AND origen_id IN (${PPAL})) AS sale,
+           (SELECT COALESCE(SUM(monto), 0) FROM transferencias WHERE eliminado_en IS NULL AND fecha BETWEEN ?1 AND ?2
+              AND destino_id IN (${PPAL})) AS entra,
+           (SELECT COALESCE(SUM(monto), 0) FROM ingresos_extra WHERE eliminado_en IS NULL AND fecha BETWEEN ?1 AND ?2
+              AND cuenta_id IS NOT NULL AND cuenta_id NOT IN (${PPAL}))
+           + (SELECT COALESCE(SUM(monto), 0) FROM ingresos_recurrentes WHERE desde_mes <= ?3 AND (hasta_mes IS NULL OR hasta_mes >= ?3)
+              AND cuenta_id IS NOT NULL AND cuenta_id NOT IN (${PPAL})) AS ingresos_otras`,
+      )
+      .bind(desde, hasta, mes),
   ]);
 
   const ingreso = Number((ing.results[0] as { total: number }).total);
@@ -181,7 +202,15 @@ export async function getResumenMes(c: Ctx, mesAbr: unknown) {
   const resto = categorias.slice(5).reduce((s, x) => s + x.valor, 0);
   if (resto > 0) top.push({ nombre: 'Otros', valor: resto });
 
-  return { ingreso, ahorro, retiro, planeado, gastoReal, restante: planeado + retiro - gastoReal, categorias: top, ahorroEstimado };
+  const restante = planeado + retiro - gastoReal;
+  const f = fuera.results[0] as { cuentas: number; gastos_otras: number; pagos: number; sale: number; entra: number; ingresos_otras: number };
+  const principal = f.cuentas
+    ? {
+        restante: restante + f.gastos_otras - f.pagos - f.sale + f.entra - f.ingresos_otras,
+        gastosOtras: f.gastos_otras, pagosTarjeta: f.pagos,
+      }
+    : null;
+  return { ingreso, ahorro, retiro, planeado, gastoReal, restante, categorias: top, ahorroEstimado, principal };
 }
 
 /** Lo que la app pide al abrirse, en un solo viaje (como el Code.gs nuevo) + la ventana de meses. */

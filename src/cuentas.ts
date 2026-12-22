@@ -238,8 +238,10 @@ function formaCuenta(c: Ctx, k: FilaCuenta, saldos?: Map<number, number>) {
   const proximoPago = credito && k.dia_pago ? proximaFecha(c.hoy, k.dia_pago) : null;
   return {
     id: k.id, nombre: k.nombre, banco: k.banco || '', ultimos: k.ultimos || '', tipo: k.tipo, activa: !!k.activa,
-    principal: !!k.principal, saldo: !credito && k.saldo_fecha ? (saldos?.get(k.id) ?? k.saldo_inicial) : null,
-    saldoDesde: !credito && k.saldo_fecha ? formatoFecha(k.saldo_fecha) : '',
+    principal: !!k.principal,
+    // La principal no tiene saldo propio: es el "Te queda" de Inicio (getResumenMes.principal).
+    saldo: !credito && !k.principal && k.saldo_fecha ? (saldos?.get(k.id) ?? k.saldo_inicial) : null,
+    saldoDesde: !credito && !k.principal && k.saldo_fecha ? formatoFecha(k.saldo_fecha) : '',
     cupo: k.cupo, diaCorte: k.dia_corte, diaPago: k.dia_pago, saldoInicial: k.saldo_inicial,
     usado, disponible: credito && k.cupo !== null && usado !== null ? k.cupo - usado : null,
     cargosMes: k.cargos_mes,
@@ -411,6 +413,8 @@ async function ajustarSaldo(c: Ctx, idIn: unknown, saldoIn: unknown): Promise<Ok
     .first<{ id: number; tipo: string; saldo_inicial: number; saldo_fecha: string | null; saldo_en: string | null }>();
   if (!k) return fallo('No encontré esa cuenta.');
   if (k.tipo === 'credito') return fallo('Las tarjetas de crédito no tienen saldo: usa "ya usado" al editarla.');
+  if (await c.db.prepare('SELECT 1 FROM cuentas WHERE id = ?1 AND principal = 1').bind(k.id).first())
+    return fallo('El saldo de la cuenta principal es el "Te queda" de Inicio: se mueve con ingresos y gastos.');
   await c.db.prepare('UPDATE cuentas SET saldo_inicial = ?2, saldo_fecha = ?3, saldo_en = ?4 WHERE id = ?1').bind(k.id, saldo, c.hoy, ahoraISO()).run();
   return { ok: true, mensaje: 'Saldo ajustado ✅', previo: { saldo: k.saldo_inicial, fecha: k.saldo_fecha, en: k.saldo_en } };
 }
