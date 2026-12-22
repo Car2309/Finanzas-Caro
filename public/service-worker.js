@@ -4,7 +4,7 @@
 // para la prÃƒÂ³xima vez. Al cambiar CACHE_NAME en un despliegue, la app se recarga sola con la nueva.
 // Los datos (POST /api) no pasan por aquÃƒÂ­: app.js guarda la ÃƒÂºltima copia y una cola de gastos.
 
-const CACHE_NAME = 'finanzas-caro-v4';
+const CACHE_NAME = 'finanzas-caro-v5';
 const ASSETS = [
   './',
   './css/app.css',

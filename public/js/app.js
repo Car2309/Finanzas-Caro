@@ -663,8 +663,10 @@ function hojaGasto(g, { comisionId = null } = {}) {
     const cuentaDe = (id) => ctas.find((k) => k.id === id);
     const pintarCtas = () => {
       $('gCtaField').classList.toggle('hidden', !ctas.length);
-      $('gCtas').innerHTML = ctas.map((k) => `<button type="button" class="chip${k.id === cuentaSel ? ' active' : ''}" data-cta="${k.id}">${esc(k.nombre)}</button>`).join('')
-        + `<button type="button" class="chip${cuentaSel === null ? ' active' : ''}" data-cta="">Sin especificar</button>`;
+      // Si hay cuenta principal, "sin cuenta" es la principal: no hace falta el chip "Sin especificar".
+      const ppal = ctas.find((k) => k.principal);
+      $('gCtas').innerHTML = [...ctas].sort((a, b) => b.principal - a.principal).map((k) => `<button type="button" class="chip${k.id === cuentaSel || (k.principal && cuentaSel === null) ? ' active' : ''}" data-cta="${k.id}">${esc(k.nombre)}</button>`).join('')
+        + (ppal ? '' : `<button type="button" class="chip${cuentaSel === null ? ' active' : ''}" data-cta="">Sin especificar</button>`);
       const k = cuentaDe(cuentaSel);
       $('gCtaTxt').innerHTML = k ? '· <b>' + esc(k.nombre) + '</b>' : '';
     };
@@ -820,7 +822,7 @@ function pintarMovs() {
   const cta = $('movCuenta').value;
   const papelera = S.vistaMovs === 'papelera';
   const lista = S.movs.filter((g) => g.eliminado === papelera && (!cat || g.categoria === cat)
-    && (!cta || (cta === '0' ? !g.cuentaId : String(g.cuentaId) === cta))
+    && (!cta || (cta === '0' ? !g.cuentaId : String(g.cuentaId) === cta || (!g.cuentaId && (S.cuentas || []).some((k) => k.principal && String(k.id) === cta))))
     && (!q || `${g.descripcion} ${g.categoria} ${g.comercio || ''} ${g.cuenta || ''}`.toLowerCase().includes(q)));
   const total = lista.reduce((s, g) => s + Number(g.monto), 0);
   const cab = lista.length ? `<div class="row" style="padding:0 2px 4px"><span>${lista.length} ${papelera ? 'en la papelera' : lista.length === 1 ? 'movimiento' : 'movimientos'}</span><b class="num">${fmt(total)}</b></div>` : '';
@@ -875,7 +877,7 @@ function pintarChipsCuenta() {
   const ctas = S.cuentas || [], sel = $('movCuenta').value;
   $('movCuentaChips').classList.toggle('hidden', !ctas.length);
   const chip = (v, txt) => `<button type="button" class="chip${sel === v ? ' active' : ''}" data-mcta="${v}">${esc(txt)}</button>`;
-  $('movCuentaChips').innerHTML = chip('', 'Todas') + ctas.filter((k) => k.activa).map((k) => chip(String(k.id), k.nombre)).join('') + chip('0', 'Sin especificar');
+  $('movCuentaChips').innerHTML = chip('', 'Todas') + ctas.filter((k) => k.activa).sort((a, b) => b.principal - a.principal).map((k) => chip(String(k.id), k.nombre)).join('') + (ctas.some((k) => k.activa && k.principal) ? '' : chip('0', 'Sin especificar'));
 }
 $('movCuentaChips').addEventListener('click', (e) => {
   const b = e.target.closest('[data-mcta]'); if (!b) return;
