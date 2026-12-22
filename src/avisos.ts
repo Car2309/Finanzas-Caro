@@ -64,7 +64,7 @@ export async function getResumenAtajo(c: Ctx) {
 function vapidDe(c: Ctx): Vapid | null {
   const { VAPID_PUBLICA, VAPID_PRIVADA, APP_URL } = c.env;
   if (!VAPID_PUBLICA || !VAPID_PRIVADA) return null;
-  return { publica: VAPID_PUBLICA, privada: VAPID_PRIVADA, sujeto: APP_URL || 'https://finanzas-caro.workers.dev' };
+  return { publica: VAPID_PUBLICA, privada: VAPID_PRIVADA, sujeto: APP_URL || 'https://finanzas-caro.carovigue0309.workers.dev' };
 }
 
 const TIPOS_AVISO = ['aviso_fijos', 'aviso_presupuesto', 'aviso_noche', 'aviso_semanal'] as const;

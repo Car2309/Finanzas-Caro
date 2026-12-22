@@ -5,6 +5,8 @@
 
 name = "finanzas-caro"
 main = "src/index.ts"
+# Cuenta de Cloudflare de Caro (no es secreto). Si wrangler usara otra sesión, rechaza el comando.
+account_id = "12a51927a65997099500ea167bc6c853"
 compatibility_date = "2026-12-01"
 
 workers_dev = true
@@ -21,7 +23,7 @@ binding = "DB"
 database_name = "finanzas-caro"
 # Se reemplaza por el id real después de `wrangler d1 create finanzas-caro`.
 # En local (wrangler dev) cualquier valor sirve.
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "91a6ec8b-c93b-4b25-b1fc-a62893b16b75"
 migrations_dir = "migrations"
 
 [vars]
@@ -31,7 +33,7 @@ ZONA_HORARIA = "America/Bogota"
 ORIGENES_PERMITIDOS = ""
 # Notificaciones push: las llaves VAPID van como secretos (VAPID_PUBLICA y VAPID_PRIVADA),
 # se crean con `node scripts/vapid.mjs --produccion` (ver README, "Notificaciones").
-APP_URL = ""
+APP_URL = "https://finanzas-caro.carovigue0309.workers.dev"
 
 # Avisos programados (gratis en el plan Free). Horas en UTC: 13:00 = 8:00 Bogotá, 02:00 = 21:00 Bogotá.
 [triggers]
